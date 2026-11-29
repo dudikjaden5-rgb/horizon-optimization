@@ -39,6 +39,11 @@ fn entity_shader() -> String {
     crate::overlay::wgsl_constants() + wgsl_prefix::HDR_LIGHT + include_str!("entity.wgsl")
 }
 
+/// Dedicated minimal cloud shader.
+fn cloud_shader() -> String {
+    wgsl_prefix::HDR_LIGHT.to_owned() + include_str!("cloud.wgsl")
+}
+
 fn no_pack_hdr_gain(layered: bool, pack: bool, world: bool) -> bool {
     layered && !pack && world
 }
@@ -1294,7 +1299,7 @@ const SECTION_COPY_LIMIT: u64 = 64 << 20;
 /// `shrink_translucent` with what it left, and a range more where a call's
 /// first is larger (`move_off_page`): a page empties over a few frames, with
 /// no hitch.
-const COMPACT_BUDGET: u64 = 32 << 20;
+const COMPACT_BUDGET: u64 = 2 << 20;
 /// A large translucent page starts to shrink (`Renderer::shrink_translucent`)
 /// this long after terrain last arrived, and `SHRINK_RETRY` after a try found
 /// no room.
@@ -2018,6 +2023,8 @@ pub struct Renderer {
     texture_filtering: u32,
     /// The anisotropic sampler's clamp (`Options.maxAnisotropyValue`); 1 unless anisotropic.
     max_anisotropy: u16,
+    /// When `texture_filtering == 0`, bind hardware nearest sampler and skip `sample_nearest`.
+    fast_nearest: bool,
     lightmap_view: wgpu::TextureView,
     lightmap_sampler: wgpu::Sampler,
     animations: animate::SpriteAnimator,
@@ -2509,6 +2516,18 @@ fn sprite_sampler_descriptor(anisotropy: u16) -> wgpu::SamplerDescriptor<'static
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: wgpu::MipmapFilterMode::Linear,
         anisotropy_clamp: anisotropy,
+        ..Default::default()
+    }
+}
+/// Hardware nearest sampler for `fast_nearest` when Texture Filtering is Off.
+fn sprite_nearest_sampler_descriptor() -> wgpu::SamplerDescriptor<'static> {
+    wgpu::SamplerDescriptor {
+        label: Some("Block sprites (fast nearest)"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
         ..Default::default()
     }
 }
@@ -4279,15 +4298,47 @@ impl Renderer {
             alpha_blend,
             false,
         );
-        let cloud_pipeline = entity_pipeline(
-            "Clouds",
-            Some(wgpu::Face::Back),
-            true,
-            wgpu::CompareFunction::GreaterEqual,
-            Default::default(),
-            alpha_blend,
-            true,
-        );
+        let cloud_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Horizon clouds"),
+            source: wgpu::ShaderSource::Wgsl(cloud_shader().into()),
+        });
+        let cloud_pipeline = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Clouds"),
+            layout: Some(&cloud_layout),
+            vertex: wgpu::VertexState {
+                module: &cloud_shader,
+                entry_point: Some("vs_cloud"),
+                compilation_options: Default::default(),
+                buffers: &entity_vertex,
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &cloud_shader,
+                entry_point: Some("fs_cloud"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &linear_blend::frame_constants(frame_format, linear_light),
+                    ..Default::default()
+                },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: frame_format,
+                    blend: Some(alpha_blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         // RenderPipelines.TEXT_SEE_THROUGH: translucent, no depth test or
         // writes, culled like every world text pipeline (TEXT_SNIPPET keeps
         // RenderPipeline.Builder's default): a name tag or text display hides
@@ -5269,6 +5320,7 @@ impl Renderer {
             sprite_nearest,
             texture_filtering: 0,
             max_anisotropy: 1,
+            fast_nearest: false,
             lightmap_view,
             lightmap_sampler,
             animations,
@@ -8141,6 +8193,21 @@ impl Renderer {
         let loading = self.pack_loading.as_ref().map(|l| l.dimension);
         loading.or_else(|| self.pack_post.as_ref().map(|p| p.0))
     }
+    pub fn set_fast_nearest(&mut self, fast: bool) {
+        if fast == self.fast_nearest {
+            return;
+        }
+        self.fast_nearest = fast;
+        if self.texture_filtering == 0 {
+            let desc = if fast {
+                sprite_nearest_sampler_descriptor()
+            } else {
+                sprite_sampler_descriptor(1)
+            };
+            self.sprite_sampler = self.device.create_sampler(&desc);
+            self.rebuild_terrain_group();
+        }
+    }
     /// The Texture Filtering and Max Anisotropy options (`filtering`: 0 none, 1 RGSS, 2
     /// anisotropic; `bit`: `maxAnisotropyBit`). All take LevelRenderer's chunk layer sampler
     /// (linear, clamped, `bit` anisotropy when anisotropic) and terrain.wgsl's sampleNearest,
@@ -8157,9 +8224,12 @@ impl Renderer {
         }
         self.texture_filtering = filtering;
         self.max_anisotropy = anisotropy;
-        self.sprite_sampler = self
-            .device
-            .create_sampler(&sprite_sampler_descriptor(anisotropy));
+        let desc = if filtering == 0 && self.fast_nearest {
+            sprite_nearest_sampler_descriptor()
+        } else {
+            sprite_sampler_descriptor(anisotropy)
+        };
+        self.sprite_sampler = self.device.create_sampler(&desc);
         self.rebuild_terrain_group();
     }
     fn rebuild_terrain_group(&mut self) {
@@ -9246,7 +9316,11 @@ impl Renderer {
                 [[0.0; 4]; 2 * sunrise_fan::TRIANGLES]
             },
             filtering: filtering_uniform(
-                self.texture_filtering,
+                if self.fast_nearest && self.texture_filtering == 0 {
+                    3
+                } else {
+                    self.texture_filtering
+                },
                 self.sprite_textures[0].width(),
                 self.mipmaps,
             ),
@@ -9822,7 +9896,7 @@ impl Renderer {
         let (mut opaque_draws, mut phase2_opaque) = (0, 0);
         debug_assert!(
             !(split_solid && gpu_frame),
-            "GPU culling is never offered on Metal"
+            "split_solid is incompatible with GPU culling"
         );
         // In a GPU frame the GPU draws the solid quads of the whole sections within the
         // render distance that have records (`SectionGpu::gpu_draws_solid`), and the walk
@@ -14093,11 +14167,12 @@ impl Renderer {
         if menu_blur.is_some() {
             let format = self.output.frame.overlay_format;
             let device = &self.device;
-            let software = is_software(self.info.device_type);
+            let half = is_software(self.info.device_type)
+                || self.info.device_type == wgpu::DeviceType::IntegratedGpu;
             let size = [self.config.width, self.config.height];
             let blur = self
                 .menu_blur
-                .get_or_insert_with(|| crate::menu_blur::MenuBlur::new(device, format, software));
+                .get_or_insert_with(|| crate::menu_blur::MenuBlur::new(device, format, half));
             if !blur.ready(device, size) {
                 menu_blur = None;
             }
@@ -14116,10 +14191,11 @@ impl Renderer {
         if let Some(radius) = menu_blur {
             let format = self.output.frame.overlay_format;
             let device = &self.device;
-            let software = is_software(self.info.device_type);
+            let half = is_software(self.info.device_type)
+                || self.info.device_type == wgpu::DeviceType::IntegratedGpu;
             let blur = self
                 .menu_blur
-                .get_or_insert_with(|| crate::menu_blur::MenuBlur::new(device, format, software));
+                .get_or_insert_with(|| crate::menu_blur::MenuBlur::new(device, format, half));
             let size = [self.config.width, self.config.height];
             match self.hdr.as_ref().filter(|_| layered) {
                 // The blur keeps light above white: it blurs the picture so far, the HUD over

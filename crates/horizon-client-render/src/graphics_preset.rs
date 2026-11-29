@@ -32,6 +32,7 @@ struct Table {
     resolution_scale: u32,
     fxaa: bool,
     dither_cutout_mips: bool,
+    fast_nearest: bool,
 }
 
 fn table(preset: Preset) -> Option<Table> {
@@ -52,6 +53,7 @@ fn table(preset: Preset) -> Option<Table> {
             resolution_scale: 75,
             fxaa: false,
             dither_cutout_mips: false,
+            fast_nearest: true,
         },
         Preset::Performance => Table {
             render_distance: 8,
@@ -69,6 +71,7 @@ fn table(preset: Preset) -> Option<Table> {
             resolution_scale: 100,
             fxaa: false,
             dither_cutout_mips: false,
+            fast_nearest: true,
         },
         Preset::Balanced => Table {
             render_distance: 12,
@@ -86,6 +89,7 @@ fn table(preset: Preset) -> Option<Table> {
             resolution_scale: 100,
             fxaa: false,
             dither_cutout_mips: false,
+            fast_nearest: false,
         },
         Preset::Quality => Table {
             render_distance: 16,
@@ -103,6 +107,7 @@ fn table(preset: Preset) -> Option<Table> {
             resolution_scale: 100,
             fxaa: true,
             dither_cutout_mips: false,
+            fast_nearest: false,
         },
         Preset::Ultra => Table {
             render_distance: 24,
@@ -120,6 +125,7 @@ fn table(preset: Preset) -> Option<Table> {
             resolution_scale: 100,
             fxaa: true,
             dither_cutout_mips: true,
+            fast_nearest: false,
         },
         Preset::Custom => return None,
     })
@@ -161,6 +167,7 @@ pub fn apply_preset(preset: Preset, s: &mut Settings) {
     g.weather = true;
     g.animated_textures = true;
     g.dither_cutout_mips = t.dither_cutout_mips;
+    g.fast_nearest = t.fast_nearest;
     g.resolution_scale = t.resolution_scale;
     g.dynamic_resolution = false;
     g.fxaa = t.fxaa;

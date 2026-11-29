@@ -633,6 +633,7 @@ impl Game<'_> {
             r.animated_textures = s.horizon.animated_textures;
             r.screenshot_quality = s.horizon.screenshot_quality;
             r.set_mipmap_levels(s.mipmap_levels.max(0) as u32);
+            r.set_fast_nearest(s.horizon.fast_nearest);
             r.set_texture_filtering(
                 s.file.int("textureFiltering"),
                 s.file.int("maxAnisotropyBit"),
@@ -832,6 +833,12 @@ impl Game<'_> {
             return;
         }
         let limit = self.framerate_limit();
+        let refresh_hz = self
+            .debug_refresh_rate()
+            .map_or(60, |mhz| (mhz.saturating_add(500) / 1000) as i32);
+        if self.settings.vsync && self.window.is_some() && limit >= refresh_hz {
+            return;
+        }
         match self.settings.horizon.pacing {
             horizon_client::graphics::Pacing::Precise => {
                 horizon_client::window::end_frame(&mut self.limiter, limit, &mut self.frame_clock)

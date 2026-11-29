@@ -136,15 +136,15 @@ fn horizon_entity_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: 
     let v = horizon_vanilla_entity_vertex(position, uv, layer & 0xffffu, color, light, normal);
     // entity.wgsl's `unlit`: beacon beams, End portals and gateways aren't a texture times a
     // tint under a light, so they stay Horizon's, whatever they are part of.
-    let o = v.overlay;
+    let o = horizon_vanilla_out_overlay(v);
     let unlit = o == 2u || o == 4u || o == 6u || o == 9u || o == 10u || o == 11u || o == 12u;
     let staged = select(kind, 0u, unlit);
     var out: horizon_entity_out;
     out.clip = v.clip;
-    out.uv = v.uv;
+    out.uv = v.uv_glint.xy;
     out.color = v.color;
-    out.back_color = v.back_color;
-    out.light_color = v.light_color;
+    out.back_color = vec4(v.back_fog_x.xyz, v.color.a);
+    out.light_color = vec4(v.light_fog_y.xyz, 1.0);
     out.proj = v.proj;
     if staged != 0u {
         // `entity_vertex` multiplies this into the colour.
@@ -162,15 +162,15 @@ fn horizon_entity_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: 
             f32(light.x), 0.0, 0.0);
         out.proj = vec4(position, 0.0);
     }
-    out.fog_distance = v.fog_distance;
-    out.overlay_color = v.overlay_color;
-    out.overlay = v.overlay;
-    out.wrap = v.wrap;
+    out.fog_distance = vec2(v.back_fog_x.w, v.light_fog_y.w);
+    out.overlay_color = horizon_vanilla_overlay_texel(o);
+    out.overlay = o;
+    out.wrap = horizon_vanilla_out_wrap(v);
     out.glint_uv = glint_uv;
     // Full light in the vertex itself (`mobs::render::FULL_BRIGHT`), whatever a dynamic light
     // adds: how every full-bright layer is drawn.
     let full = u32(light.x == 240u && light.y == 240u);
-    out.flags = v.cull | (full << 1u) | (((layer >> 24u) & 1u) << 2u) | (staged << 3u)
+    out.flags = horizon_vanilla_out_cull(v) | (full << 1u) | (((layer >> 24u) & 1u) << 2u) | (staged << 3u)
         | (((layer >> 16u) & 0xffu) << 8u);
     return out;
 }
@@ -197,18 +197,17 @@ fn horizon_entity_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: 
 fn horizon_entity_own(in: horizon_entity_out) -> horizon_vanilla_Out {
     var out: horizon_vanilla_Out;
     out.clip = in.clip;
-    out.uv = in.uv;
+    out.uv_glint = vec4(in.uv, in.glint_uv);
     out.color = in.color;
-    out.fog_distance = in.fog_distance;
-    out.overlay_color = in.overlay_color;
-    out.overlay = in.overlay;
-    out.wrap = in.wrap;
+    out.back_fog_x = vec4(in.back_color.rgb, in.fog_distance.x);
+    out.light_fog_y = vec4(in.light_color.rgb, in.fog_distance.y);
     out.proj = in.proj;
-    out.back_color = in.back_color;
-    out.light_color = in.light_color;
-    out.glint_uv = in.glint_uv;
-    out.cull = in.flags & 1u;
-    out.tier = (in.flags >> 8u) & 0xffu;
+    out.flat_data = vec4(
+        (in.overlay & 0xffffu) | ((in.flags & 1u) << 16u) | (((in.flags >> 8u) & 0xffu) << 17u),
+        pack2x16unorm(in.wrap),
+        0u,
+        0u,
+    );
     return out;
 }
 @fragment fn horizon_entity_fs(in: horizon_entity_out, @builtin(front_facing) front: bool)

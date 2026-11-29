@@ -711,6 +711,8 @@
   "Draws ice in the solid pass, without its see-through texture.": "Draws ice in the solid pass, without its see-through texture.",
   "Distant Plant Dither": "Distant Plant Dither",
   "Keeps fine plants in high-res packs from fading far away.": "Keeps fine plants in high-res packs from fading far away.",
+  "Fast Nearest": "Fast Nearest",
+  "Uses hardware nearest sampling on terrain when Texture Filtering is Off.": "Uses hardware nearest sampling on terrain when Texture Filtering is Off.",
   "Screenshot Quality": "Screenshot Quality",
   "F2 screenshots at this many times the game's resolution. Higher takes longer.": "F2 screenshots at this many times the game's resolution. Higher takes longer.",
   "Frame Generation": "Frame Generation",

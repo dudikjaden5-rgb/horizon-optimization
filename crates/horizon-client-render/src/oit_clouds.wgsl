@@ -5,8 +5,9 @@
 // The cloud's colour; it fades out towards the cloud fog end everywhere but in
 // the depth bounds stage, which sees the unfaded alpha.
 fn oit_cloud_color(in: Out, front: bool, fade: bool) -> vec4<f32> {
-    let color = textureSample(atlas, atlas_sampler, in.uv) * select(in.back_color, in.color, front);
-    let faded = 1.0 - linear_fog(in.fog_distance.x, 0.0, globals.fog_ends.y);
+    let tint = select(vec4(in.back_fog_x.xyz, in.color.a), in.color, front);
+    let color = textureSample(atlas, atlas_sampler, in.uv_glint.xy) * tint;
+    let faded = 1.0 - linear_fog(in.back_fog_x.w, 0.0, globals.fog_ends.y);
     return vec4(color.rgb, color.a * select(1.0, faded, fade));
 }
 @fragment fn fs_oit_cloud_bounds(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {

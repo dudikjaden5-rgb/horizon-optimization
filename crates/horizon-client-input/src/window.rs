@@ -132,14 +132,14 @@ pub enum PresentMode {
 }
 
 /// `GpuSurface.PresentMode.getSupportedVsyncMode`: vsync means Fifo only,
-/// otherwise the first of Immediate, Mailbox, Fifo that is supported.
+/// otherwise the first of Mailbox, Immediate, Fifo that is supported.
 pub fn vsync_present_mode(supported: &[PresentMode], vsync: bool) -> Option<PresentMode> {
     let preferred: &[PresentMode] = if vsync {
         &[PresentMode::Fifo]
     } else {
         &[
-            PresentMode::Immediate,
             PresentMode::Mailbox,
+            PresentMode::Immediate,
             PresentMode::Fifo,
         ]
     };
@@ -1063,7 +1063,7 @@ mod tests {
         assert_eq!(vsync_present_mode(&all, true), Some(PresentMode::Fifo));
         assert_eq!(
             vsync_present_mode(&all, false),
-            Some(PresentMode::Immediate)
+            Some(PresentMode::Mailbox)
         );
         assert_eq!(
             vsync_present_mode(&[PresentMode::Fifo], false),
@@ -1082,7 +1082,7 @@ mod tests {
         for setting in [None, Some(Fifo), Some(Mailbox), Some(Immediate)] {
             assert_eq!(chosen_present_mode(&all, true, setting), Some(Fifo));
         }
-        assert_eq!(chosen_present_mode(&all, false, None), Some(Immediate));
+        assert_eq!(chosen_present_mode(&all, false, None), Some(Mailbox));
         assert_eq!(
             chosen_present_mode(&all, false, Some(Mailbox)),
             Some(Mailbox)

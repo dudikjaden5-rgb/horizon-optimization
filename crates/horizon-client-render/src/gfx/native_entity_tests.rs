@@ -127,7 +127,7 @@ fn the_entries_around_a_stage_horizon_fogs_are_unchanged() {
     let engine = entries("");
     assert_eq!(
         format!("{:x}", Sha256::digest(&engine)),
-        "ebd9010e458b0a778bb0ba6852736233788906a4f7890e5160cc287375f51c5a"
+        "10d3c99fffb9651ad70836fb1f3e3238d010193f4ef1b17498a45d00b490b368"
     );
     assert!(!engine.contains("vanilla_fog"));
     let own = entries(OWN_FOG);
@@ -167,7 +167,7 @@ fn a_pack_reads_the_light_source_tier_the_engine_s_look_reads() {
     return out;
 }}
 @fragment fn test_engine(in: horizon_entity_out) -> @location(0) vec4<f32> {{
-    return vec4(f32(horizon_entity_own(in).tier) * 0.125, 0.0, 0.0, 1.0);
+    return vec4(f32(horizon_vanilla_out_tier(horizon_entity_own(in))) * 0.125, 0.0, 0.0, 1.0);
 }}
 ",
             list = list.join(", "),

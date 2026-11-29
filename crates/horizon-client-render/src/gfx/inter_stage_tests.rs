@@ -130,6 +130,7 @@ fn composed() -> Vec<(&'static str, Vec<&'static str>, String)> {
             super::wgsl_prefix::HDR_LIGHT.to_owned() + include_str!("custom_sky.wgsl"),
         ),
         ("entity", vec!["entity.wgsl"], entity.clone()),
+        ("cloud", vec!["cloud.wgsl"], super::cloud_shader()),
         (
             "GPU culling occlusion test",
             vec!["gpu_culling.wgsl", "gpu_occlusion.wgsl"],

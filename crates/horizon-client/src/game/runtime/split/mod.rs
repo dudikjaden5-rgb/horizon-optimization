@@ -873,7 +873,7 @@ impl ApplicationHandler for Split<'_> {
                 self.surfaces.len(),
             ))
             .and_then(|s| s.window.current_monitor()?.refresh_rate_millihertz())
-            .map_or(60, |mhz| mhz.div_ceil(1000) as i32);
+            .map_or(60, |mhz| (mhz.saturating_add(500) / 1000) as i32);
         // Offscreen, nothing presents: no display paces the frames.
         if !(self.host.settings.vsync && limit >= refresh_hz && windows::presents(self.offscreen)) {
             horizon_client::window::end_frame(&mut self.limiter, limit, &mut self.clock);

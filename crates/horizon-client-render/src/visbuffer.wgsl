@@ -28,6 +28,14 @@ fn vis_id(page: u32, s: SectionCorner) -> u32 {
 fn vis_sprite(tiled: vec2<f32>, layer: u32, du: vec2<f32>, dv: vec2<f32>) -> vec4<f32> {
     let uv = tile_uv(tiled);
     let tiled_face = any(tiled - uv >= vec2(0.5));
+    if u32(globals.filtering.x) == 3u {
+        if tiled_face {
+            let max_grad_sq = max(dot(du, du), dot(dv, dv));
+            return sprite_level(uv, layer,
+                max(0.0, 0.5 * log2(max(max_grad_sq, 1e-36)) + globals.filtering.w));
+        }
+        return sprite_grad(uv, layer, du, dv);
+    }
     let pixel = vec2(1.0 / globals.filtering.y);
     let texel_screen = sqrt(du * du + dv * dv);
     if u32(globals.filtering.x) != 1u {

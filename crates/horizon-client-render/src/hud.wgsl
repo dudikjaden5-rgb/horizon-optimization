@@ -18,9 +18,7 @@ struct Out {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
-    // projection_from_position(gl_Position): the End portal's texProj0.
-    @location(2) proj: vec4<f32>,
-    @location(3) glint_uv: vec2<f32>,
+    @location(2) glint_uv: vec2<f32>,
 }
 @vertex fn vs_main(@location(0) pos: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>, @location(3) depth: f32, @location(4) glint_uv: vec2<f32>) -> Out {
     let pixels = pos * hud.size.z;
@@ -28,9 +26,13 @@ struct Out {
     out.clip = vec4(pixels.x / hud.size.x * 2.0 - 1.0, 1.0 - pixels.y / hud.size.y * 2.0, depth, 1.0);
     out.uv = uv;
     out.color = color;
-    out.proj = vec4(out.clip.xy * 0.5 + 0.5, out.clip.zw);
     out.glint_uv = glint_uv;
     return out;
+}
+@fragment fn fs_plain(in: Out) -> @location(0) vec4<f32> {
+    let c = textureSample(atlas, atlas_sampler, in.uv) * in.color;
+    if c.a < 0.004 { discard; }
+    return c;
 }
 @fragment fn fs_main(in: Out) -> @location(0) vec4<f32> {
     // u >= 2: the GLINT_TEXTURING sample over the item, masked by the item's
@@ -138,9 +140,10 @@ fn portal_layer(p: vec4<f32>, layer: f32) -> vec4<f32> {
 // RenderPipelines.END_PORTAL (WinScreen's poem background): end_sky and 15
 // layers of end_portal.png.
 @fragment fn fs_end_portal(in: Out) -> @location(0) vec4<f32> {
-    var c = portal_sample(hud.end_portal[0], in.proj) * PORTAL_COLORS[0];
+    let proj = vec4(in.clip.x / hud.size.x, 1.0 - in.clip.y / hud.size.y, in.clip.z, 1.0);
+    var c = portal_sample(hud.end_portal[0], proj) * PORTAL_COLORS[0];
     for (var i = 0; i < 15; i++) {
-        c += portal_sample(hud.end_portal[1], portal_layer(in.proj, f32(i + 1))) * PORTAL_COLORS[i];
+        c += portal_sample(hud.end_portal[1], portal_layer(proj, f32(i + 1))) * PORTAL_COLORS[i];
     }
     return vec4(c, 1.0);
 }

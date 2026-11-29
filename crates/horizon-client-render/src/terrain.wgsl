@@ -113,6 +113,14 @@ fn sprite_level(uv: vec2<f32>, layer: u32, lod: f32) -> vec4<f32> {
 // sprites while `uv` stays inside one (see `tile_uv` below).
 fn sample_nearest(uv: vec2<f32>, layer: u32, pixel: vec2<f32>, du: vec2<f32>, dv: vec2<f32>,
                   texel_screen: vec2<f32>, tiled: bool) -> vec4<f32> {
+    if u32(globals.filtering.x) == 3u {
+        if tiled {
+            let max_grad_sq = max(dot(du, du), dot(dv, dv));
+            return sprite_level(uv, layer,
+                max(0.0, 0.5 * log2(max(max_grad_sq, 1e-36)) + globals.filtering.w));
+        }
+        return sprite_grad(uv, layer, du, dv);
+    }
     let texel_coords = uv * globals.filtering.y;
     let center = round(texel_coords) - 0.5;
     var offset = texel_coords - center;
@@ -192,6 +200,14 @@ fn sprite_at(tiled: vec2<f32>, layer: u32, du: vec2<f32>, dv: vec2<f32>) -> vec4
     // The wrap shifts a face's UVs by whole blocks, so half of one tells a tile's face from a
     // block's (whose UVs stay inside its sprite).
     let tiled_face = any(tiled - uv >= vec2(0.5));
+    if u32(globals.filtering.x) == 3u {
+        if tiled_face {
+            let max_grad_sq = max(dot(du, du), dot(dv, dv));
+            return sprite_level(uv, layer,
+                max(0.0, 0.5 * log2(max(max_grad_sq, 1e-36)) + globals.filtering.w));
+        }
+        return sprite_grad(uv, layer, du, dv);
+    }
     let pixel = vec2(1.0 / globals.filtering.y);
     let sq = du * du + dv * dv;
     if u32(globals.filtering.x) == 1u {

@@ -3881,27 +3881,27 @@ impl HudRenderer {
             let source = wgpu::ShaderSource::Wgsl(include_str!("hud.wgsl").into());
             Pipeline::new(device, &desc, source, coverage).expect("the HUD's coverage")
         };
-        let pipeline = create("HUD", wgpu::BlendState::ALPHA_BLENDING, "fs_main", None);
+        let pipeline = create("HUD", wgpu::BlendState::ALPHA_BLENDING, "fs_plain", None);
         let depth_pipeline = create(
             "HUD model",
             wgpu::BlendState::ALPHA_BLENDING,
-            "fs_main",
+            "fs_plain",
             Some((wgpu::CompareFunction::LessEqual, true)),
         );
         let depth_overlay_pipeline = create(
             "HUD scene overlay",
             wgpu::BlendState::ALPHA_BLENDING,
-            "fs_main",
+            "fs_plain",
             Some((wgpu::CompareFunction::LessEqual, false)),
         );
         let through_walls_overlay_pipeline = create(
             "HUD scene through-walls overlay",
             wgpu::BlendState::ALPHA_BLENDING,
-            "fs_main",
+            "fs_plain",
             Some((wgpu::CompareFunction::Always, false)),
         );
         let invert_pipeline = create("HUD crosshair", GUI_INVERT, "fs_crosshair", None);
-        let additive_pipeline = create("HUD text highlight", GUI_ADDITIVE, "fs_main", None);
+        let additive_pipeline = create("HUD text highlight", GUI_ADDITIVE, "fs_plain", None);
         let add = GUI_ADD;
         let channel_delta = |label, operation| {
             create(
