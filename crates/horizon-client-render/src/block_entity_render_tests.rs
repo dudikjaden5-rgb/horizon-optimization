@@ -681,7 +681,7 @@ fn sign_text_cache_can_be_disabled_and_reenabled_without_changing_output() {
         ..Glyph::default()
     };
     let scene = Scene {
-        camera: DVec3::new(2.25, 64.5, -3.75),
+        camera: DVec3::new(2.25, 64.5, 3.75),
         spyglass_outline: false,
         orientation: Quat::IDENTITY,
         anim: &|_, _| BlockAnim::default(),
@@ -1614,7 +1614,7 @@ fn a_scoping_first_person_camera_outlines_glowing_sign_text_from_afar() {
         kinds: vec![Kind::Sign {
             hanging: false,
             wall: false,
-            angle: 180.0,
+            angle: 0.0,
         }],
         ..Default::default()
     };
@@ -1683,9 +1683,9 @@ fn a_scoping_first_person_camera_outlines_glowing_sign_text_from_afar() {
         scoping > plain,
         "the outline adds quads: {scoping} vs {plain}"
     );
-    // The same text as if the camera stood right at the sign.
+    // The same text as if the camera stood right in front of the sign.
     scene.spyglass_outline = false;
-    scene.camera = DVec3::new(0.5, 70.5, 0.5);
+    scene.camera = DVec3::new(0.5, 70.5, 1.5);
     assert_eq!(text(&scene), scoping);
 }
 
@@ -2371,7 +2371,7 @@ fn sign_text_revision_skips_recomparison_and_invalidates_on_edit_and_pack_reload
         kinds: vec![Kind::Sign {
             hanging: false,
             wall: false,
-            angle: 180.0,
+            angle: 0.0,
         }],
         ..Default::default()
     };

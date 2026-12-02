@@ -144,6 +144,11 @@ struct VisCutoutOut {
     if alpha < 0.5 && (in.layer & 0x8000u) == 0u { discard; }
     return in.id;
 }
+@fragment fn fs_vis_cutout_no_fade(in: VisCutoutOut) -> @location(0) u32 {
+    let alpha = vis_sprite(in.uv, in.layer & 0x7fffu, dpdx(in.uv), dpdy(in.uv)).a * in.alpha;
+    if alpha < 0.5 && (in.layer & 0x8000u) == 0u { discard; }
+    return in.id;
+}
 
 // Pass 2. Up to 16 arena pages (mesher.rs's TerrainVertex, 24 bytes: position, UV as two u16,
 // layer and light as u16 each, RGBA8 colour), a quad's 96 bytes as six vec4s; at bindings 0 and

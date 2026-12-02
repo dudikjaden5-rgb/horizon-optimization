@@ -1537,6 +1537,8 @@ pub struct SolidPipeline {
     hdr: Option<wgpu::RenderPipeline>,
     /// Its four-sample variant (`msaa::Msaa::built`).
     msaa: Option<Box<SolidPipeline>>,
+    /// Variant omitting `faded()` and `dpdx/dpdy(in.local)` when no fade is active.
+    no_fade: Option<Box<SolidPipeline>>,
 }
 
 impl SolidPipeline {
@@ -1546,6 +1548,14 @@ impl SolidPipeline {
             Some(lit) if hdr => lit,
             _ => &self.plain,
         }
+    }
+
+    /// As [`Self::get`], picking the no-fade variant when `no_fade` is true.
+    pub fn get_for(&self, hdr: bool, no_fade: bool) -> &wgpu::RenderPipeline {
+        if no_fade && let Some(nf) = &self.no_fade {
+            return nf.get(hdr);
+        }
+        self.get(hdr)
     }
 }
 
@@ -1956,6 +1966,7 @@ pub struct Renderer {
     /// Screen effects: alpha-blended, then vignette (`dst * (1 - src)`)
     /// pipelines, each for every sampling (index `blend * 4 + sampling`).
     screen_pipelines: [wgpu::RenderPipeline; 8],
+    screen_world_pipelines: [wgpu::RenderPipeline; 8],
     screen_buffer: wgpu::Buffer,
     screen_capacity: u64,
     entity_group: wgpu::BindGroup,
@@ -3261,20 +3272,32 @@ impl Renderer {
                     samples,
                 )
             };
-            let pair = |fragment, samples| SolidPipeline {
+            let pair = |fragment: &str, samples: u32| SolidPipeline {
                 plain: build(&plain_constants, fragment, samples),
                 hdr: hdr_output
                     .is_some()
                     .then(|| build(&sprite_constants, fragment, samples)),
                 msaa: None,
+                no_fade: None,
             };
             // 4x MSAA draws the solid quads in one pass: the cutout pass's pipelines get none.
-            let multisampled =
-                msaa.built() && fragment == "fs_solid" && !vertex.ends_with("_cutout");
-            SolidPipeline {
-                msaa: multisampled.then(|| Box::new(pair("fs_solid_msaa", msaa::SAMPLES))),
-                ..pair(fragment, 1)
+            let build_solid = |frag: &str, msaa_frag: Option<&str>| {
+                let multisampled = msaa.built() && !vertex.ends_with("_cutout");
+                SolidPipeline {
+                    msaa: msaa_frag
+                        .filter(|_| multisampled)
+                        .map(|f| Box::new(pair(f, msaa::SAMPLES))),
+                    ..pair(frag, 1)
+                }
+            };
+            let mut sp = build_solid(fragment, (fragment == "fs_solid").then_some("fs_solid_msaa"));
+            if fragment == "fs_solid" {
+                sp.no_fade = Some(Box::new(build_solid(
+                    "fs_solid_no_fade",
+                    Some("fs_solid_no_fade_msaa"),
+                )));
             }
+            sp
         };
         let pipeline = |label: &str,
                         vertex: &str,
@@ -4783,49 +4806,66 @@ impl Renderer {
         };
         // One per blend and `.png.mcmeta` sampling (screen_effects::SAMPLE_*):
         // the shader is specialised, so a pixel pays for none of the others.
-        let screen_pipelines: [wgpu::RenderPipeline; 8] = std::array::from_fn(|i| {
-            let blur = i as u32 & crate::screen_effects::SAMPLE_BLUR != 0;
-            let (entry, blend) = match (i & 4 == 0, blur) {
-                (true, false) => ("fs_screen", alpha_blend),
-                (true, true) => ("fs_screen_blur", alpha_blend),
-                (false, false) => ("fs_vignette", vignette_blend),
-                (false, true) => ("fs_vignette_blur", vignette_blend),
-            };
-            let clamp = i as u32 & crate::screen_effects::SAMPLE_CLAMP != 0;
-            let constants = [("CLAMP", f64::from(u8::from(clamp)))];
-            let compilation_options = wgpu::PipelineCompilationOptions {
-                constants: &constants,
-                ..Default::default()
-            };
-            kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Screen effects"),
-                layout: Some(&entity_layout),
-                vertex: wgpu::VertexState {
-                    module: &screen_shader,
-                    entry_point: Some("vs_screen"),
-                    compilation_options: compilation_options.clone(),
-                    buffers: &screen_vertex,
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: None,
+        let build_screen_pipelines = |format: wgpu::TextureFormat,
+                                      depth_stencil: Option<wgpu::DepthStencilState>,
+                                      label: &'static str|
+         -> [wgpu::RenderPipeline; 8] {
+            std::array::from_fn(|i| {
+                let blur = i as u32 & crate::screen_effects::SAMPLE_BLUR != 0;
+                let (entry, blend) = match (i & 4 == 0, blur) {
+                    (true, false) => ("fs_screen", alpha_blend),
+                    (true, true) => ("fs_screen_blur", alpha_blend),
+                    (false, false) => ("fs_vignette", vignette_blend),
+                    (false, true) => ("fs_vignette_blur", vignette_blend),
+                };
+                let clamp = i as u32 & crate::screen_effects::SAMPLE_CLAMP != 0;
+                let constants = [("CLAMP", f64::from(u8::from(clamp)))];
+                let compilation_options = wgpu::PipelineCompilationOptions {
+                    constants: &constants,
                     ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &screen_shader,
-                    entry_point: Some(entry),
-                    compilation_options,
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: overlay_format,
-                        blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
+                };
+                kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&entity_layout),
+                    vertex: wgpu::VertexState {
+                        module: &screen_shader,
+                        entry_point: Some("vs_screen"),
+                        compilation_options: compilation_options.clone(),
+                        buffers: &screen_vertex,
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: depth_stencil.clone(),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &screen_shader,
+                        entry_point: Some(entry),
+                        compilation_options,
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: Some(blend),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
             })
-        });
+        };
+        let screen_pipelines = build_screen_pipelines(overlay_format, None, "Screen effects");
+        let screen_world_pipelines = build_screen_pipelines(
+            frame_format,
+            Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            "Screen effects (world)",
+        );
         let screen_capacity = 64;
         let screen_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Screen effect vertices"),
@@ -5273,6 +5313,7 @@ impl Renderer {
             border_uniform,
             border_vertices,
             screen_pipelines,
+            screen_world_pipelines,
             screen_buffer,
             screen_capacity,
             entity_group,
@@ -9774,6 +9815,7 @@ impl Renderer {
         // nothing is fading (the usual frame), every section is whole without a lookup.
         let fading_in = self.sections_fading_in(fade_ms, now);
         let fading_over_lods = self.sections_fading_over_lods(now);
+        let no_fade = !fading_in && !fading_over_lods && visible_lods.iter().all(|v| v.fade == 0);
         let fade_code = move |section: &SectionGpu, key: &SectionKey| {
             if fading_over_lods {
                 section.fade(retiring.contains(key))
@@ -11417,6 +11459,18 @@ impl Renderer {
             // Frame generation draws the hand over the real and the made frame after the world.
             && fg_frames.is_none()
             && !native_render::world_drawn_hooked();
+        let screen_in_world = !frame.screen.is_empty()
+            && scaled.is_none()
+            && self.hdr.is_none()
+            && !self.output.frame.linear_light
+            && self.output.frame.overlay_format == self.output.frame.format
+            && fg_frames.is_none()
+            && frame.post_effects.effects.is_empty()
+            && outlined == 0
+            && self.screenshot.is_none()
+            && !native_render::world_drawn_hooked()
+            && !native_render::hand_drawn_hooked()
+            && !(hand_quads > 0 && pack_draws_hand);
         if oit_on && let Some(oit) = &mut self.oit {
             oit.prepare(
                 &self.device,
@@ -11682,10 +11736,13 @@ impl Renderer {
         let msaa = self.msaa.passes();
         // Without HDR output, the solid shaders without its lighting (`SolidPipeline`).
         let hdr = self.hdr.is_some();
-        let solid_pipeline = material.map_or(self.solid.antialiased(hdr, msaa.is_some()), |m| {
-            let multisampled = m.msaa.filter(|_| msaa.is_some());
-            multisampled.map_or(m.solid, |(solid, _)| solid)
-        });
+        let solid_pipeline = material.map_or(
+            self.solid.antialiased_for(hdr, msaa.is_some(), no_fade),
+            |m| {
+                let multisampled = m.msaa.filter(|_| msaa.is_some());
+                multisampled.map_or(m.solid, |(solid, _)| solid)
+            },
+        );
         // Two solid passes only where a discard costs the GPU its hidden surface
         // removal: Apple's tiled GPUs, behind Metal. Elsewhere the second pass
         // would double the solid draw calls and vertex work for nothing.
@@ -11978,7 +12035,7 @@ impl Renderer {
                         Some(mesh_terrain.active_pages())
                     } else {
                         let vertices = flat_vertices(&self.arena, self.translucent_arena.as_ref());
-                        vis.draw_ids(&mut ids, flat, vertices);
+                        vis.draw_ids(&mut ids, flat, vertices, no_fade);
                         None
                     };
                     drop(ids);
@@ -12000,7 +12057,7 @@ impl Renderer {
                                 self.own_timing.as_mut(),
                             );
                             ids.set_bind_group(0, &self.group, &[]);
-                            vis.draw_ids_phase2(&mut ids, flat, vertices);
+                            vis.draw_ids_phase2(&mut ids, flat, vertices, no_fade);
                         }
                     }
                     let vis = self.visbuf.as_mut().expect("a visibility buffer frame");
@@ -12054,7 +12111,7 @@ impl Renderer {
                                 phase2_cutout - phase1_draws,
                                 true,
                             );
-                            pass.set_pipeline(self.solid_cutout.get(hdr));
+                            pass.set_pipeline(self.solid_cutout.get_for(hdr, no_fade));
                             self.draw_sections_from(
                                 &mut pass,
                                 &cull.phase2,
@@ -12123,7 +12180,7 @@ impl Renderer {
                                     phase2_cutout - phase1_draws,
                                     true,
                                 );
-                                pass.set_pipeline(self.solid_cutout.get(hdr));
+                                pass.set_pipeline(self.solid_cutout.get_for(hdr, no_fade));
                                 self.draw_sections_from(
                                     &mut pass,
                                     &cull.phase2,
@@ -12176,13 +12233,13 @@ impl Renderer {
                         None if split_solid => &[
                             (flat.solid_opaque.get(hdr), 0..opaque, 0..phase2_split),
                             (
-                                flat.solid_cutout.get(hdr),
+                                flat.solid_cutout.get_for(hdr, no_fade),
                                 cutout..flat.phase1_calls,
                                 phase2_split..phase2_calls,
                             ),
                         ],
                         None => &[(
-                            flat.solid.antialiased(hdr, msaa.is_some()),
+                            flat.solid.antialiased_for(hdr, msaa.is_some(), no_fade),
                             0..flat.phase1_calls,
                             0..phase2_calls,
                         )],
@@ -12251,7 +12308,7 @@ impl Renderer {
                                 phase1_draws..phase2_cutout,
                             ),
                             (
-                                self.solid_cutout.get(hdr),
+                                self.solid_cutout.get_for(hdr, no_fade),
                                 cutout..phase1_draws,
                                 phase2_cutout..solid_draws,
                             ),
@@ -13202,11 +13259,34 @@ impl Renderer {
                 );
             }
             if hand_in_world {
-                pass.stage(self.own_timing.as_mut(), "hand");
-                pass.set_pipeline(&self.depth_reset);
-                pass.set_bind_group(0, &self.group, &[]);
-                pass.draw(0..3, 0..1);
-                self.draw_hand(&mut pass, hand_quads, world_quads + additive_quads);
+                let world_size = [world_depth.texture().width(), world_depth.texture().height()];
+                if let Some([sx, sy, sw, sh]) =
+                    hand_scissor_rect(frame.hand, hand_view_proj, world_size)
+                {
+                    pass.stage(self.own_timing.as_mut(), "hand");
+                    pass.set_scissor_rect(sx, sy, sw, sh);
+                    pass.set_pipeline(&self.depth_reset);
+                    pass.set_bind_group(0, &self.group, &[]);
+                    pass.draw(0..3, 0..1);
+                    pass.set_scissor_rect(0, 0, world_size[0], world_size[1]);
+                    self.draw_hand(&mut pass, hand_quads, world_quads + additive_quads);
+                }
+            }
+            if screen_in_world {
+                pass.stage(self.own_timing.as_mut(), "screen effects");
+                pass.set_bind_group(0, &self.entity_group, &[]);
+                pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_vertex_buffer(0, self.screen_buffer.slice(..));
+                for (i, quad) in frame.screen.iter().enumerate() {
+                    let blend = match quad.blend {
+                        crate::screen_effects::Blend::Alpha => 0,
+                        crate::screen_effects::Blend::Vignette => 4,
+                    };
+                    pass.set_pipeline(
+                        &self.screen_world_pipelines[blend + (quad.sampling & 3) as usize],
+                    );
+                    pass.draw_indexed(0..6, (i * 4) as i32, 0..1);
+                }
             }
         }
         if let Some((color, depth)) = &scaled
@@ -13458,6 +13538,7 @@ impl Renderer {
                 real: false,
                 hand_drawn: !pack_draws_hand,
                 hand_view_proj,
+                screen_drawn_in_world: false,
             };
             let onto = (&view_target, &target_texture, generated);
             fg_made = self.draw_generated(&mut encoder, frame, &camera, &overlay, onto);
@@ -13525,6 +13606,7 @@ impl Renderer {
             real: true,
             hand_drawn: !pack_draws_hand,
             hand_view_proj,
+            screen_drawn_in_world: screen_in_world,
         };
         self.present_frame(PresentFrame {
             frame,
@@ -14075,7 +14157,7 @@ impl Renderer {
         {
             hdr.tonemap(encoder, timing.as_mut());
         }
-        if !frame.screen.is_empty() {
+        if !frame.screen.is_empty() && !overlay.screen_drawn_in_world {
             let attachments = [Some(wgpu::RenderPassColorAttachment {
                 view: view_target,
                 resolve_target: None,
@@ -14463,6 +14545,39 @@ struct Overlay {
     hand_drawn: bool,
     /// Camera-relative world to clip space for the hand: its own field of view and the bob.
     hand_view_proj: Mat4,
+    /// `frame.screen` was already drawn at the end of the world pass.
+    screen_drawn_in_world: bool,
+}
+
+fn hand_scissor_rect(hand: &[Vertex], hand_view_proj: Mat4, size: [u32; 2]) -> Option<[u32; 4]> {
+    let [w, h] = size;
+    if hand.is_empty() || w == 0 || h == 0 {
+        return None;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let wf = w as f32;
+    let hf = h as f32;
+    for v in hand {
+        let clip = hand_view_proj * glam::Vec4::new(v.pos[0], v.pos[1], v.pos[2], 1.0);
+        if !clip.is_finite() || clip.w <= 1e-5 {
+            return Some([0, 0, w, h]);
+        }
+        let inv_w = 1.0 / clip.w;
+        let sx = (clip.x * inv_w + 1.0) * 0.5 * wf;
+        let sy = (1.0 - clip.y * inv_w) * 0.5 * hf;
+        min_x = min_x.min(sx);
+        min_y = min_y.min(sy);
+        max_x = max_x.max(sx);
+        max_y = max_y.max(sy);
+    }
+    let x0 = ((min_x.floor() - 1.0).max(0.0) as u32).min(w);
+    let y0 = ((min_y.floor() - 1.0).max(0.0) as u32).min(h);
+    let x1 = ((max_x.ceil() + 1.0).max(0.0) as u32).min(w);
+    let y1 = ((max_y.ceil() + 1.0).max(0.0) as u32).min(h);
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
 }
 
 pub(crate) fn world_projection(fov_degrees: f32, aspect: f32, far: f32) -> Mat4 {
@@ -17931,5 +18046,42 @@ mod block_entity_mark_tests {
         }
         std::fs::write(std::env::temp_dir().join("hz-measure-frustum.txt"), &report).unwrap();
         println!("{report}");
+    }
+
+    #[test]
+    fn hand_scissor_rect_bounds_and_fallbacks() {
+        let proj = Mat4::IDENTITY;
+        let v = |x: f32, y: f32, z: f32| Vertex {
+            pos: [x, y, z],
+            normal: [0; 4],
+            uv: [0.0, 0.0],
+            layer: 0,
+            color: 0xFFFF_FFFF,
+            light: 0,
+            glint_uv: [0.0, 0.0],
+        };
+        assert_eq!(hand_scissor_rect(&[], proj, [1000, 800]), None);
+        // Right-half quad in NDC: x in [0.0, 0.5] -> [500, 750], y in [-0.5, 0.0] -> [400, 600].
+        // With 1 px margin: x in [499, 751] (w=252), y in [399, 601] (h=202).
+        let quad = [
+            v(0.0, -0.5, 0.5),
+            v(0.5, -0.5, 0.5),
+            v(0.5, 0.0, 0.5),
+            v(0.0, 0.0, 0.5),
+        ];
+        assert_eq!(
+            hand_scissor_rect(&quad, proj, [1000, 800]),
+            Some([499, 399, 252, 202])
+        );
+        // Completely offscreen left -> None.
+        let offscreen = [v(-2.0, -0.5, 0.5), v(-1.5, 0.5, 0.5)];
+        assert_eq!(hand_scissor_rect(&offscreen, proj, [1000, 800]), None);
+        // Vertex behind near plane (w <= 0 under perspective) -> full viewport fallback.
+        let persp = Mat4::perspective_rh(60.0f32.to_radians(), 1.0, 0.05, 100.0);
+        let behind = [v(0.0, 0.0, 1.0)]; // +Z is behind camera in RH
+        assert_eq!(
+            hand_scissor_rect(&behind, persp, [1000, 800]),
+            Some([0, 0, 1000, 800])
+        );
     }
 }

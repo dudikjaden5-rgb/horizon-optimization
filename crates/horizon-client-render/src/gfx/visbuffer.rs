@@ -188,6 +188,7 @@ pub struct Visbuffer {
     /// Pass 1 over the quads `fs_opaque` draws (no discard) and the rest.
     opaque: wgpu::RenderPipeline,
     cutout: wgpu::RenderPipeline,
+    cutout_no_fade: wgpu::RenderPipeline,
     resolve: wgpu::RenderPipeline,
     /// Pass 2's group 1: the block tables (binding 0), the origins by section id (1),
     /// `PAGE_SLOTS` pages' vertices (from 2), the IDs (after them).
@@ -315,6 +316,11 @@ impl Visbuffer {
         };
         let opaque = ids("Visibility buffer opaque", "vs_vis_opaque", "fs_vis_id");
         let cutout = ids("Visibility buffer cutout", "vs_vis_cutout", "fs_vis_cutout");
+        let cutout_no_fade = ids(
+            "Visibility buffer cutout (no fade)",
+            "vs_vis_cutout",
+            "fs_vis_cutout_no_fade",
+        );
         let resolve = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Visibility buffer resolve"),
             layout: Some(&resolve_layout),
@@ -346,6 +352,7 @@ impl Visbuffer {
         Self {
             opaque,
             cutout,
+            cutout_no_fade,
             resolve,
             page_layout,
             blocks: None,
@@ -504,11 +511,16 @@ impl Visbuffer {
         pass: &mut wgpu::RenderPass<'_>,
         flat: &Flat,
         vertices: impl Fn(u32) -> wgpu::BufferSlice<'a> + Copy,
+        no_fade: bool,
     ) {
         let [opaque, cutout, _] = flat.pass_calls;
         pass.set_pipeline(&self.opaque);
         flat.draw_paged(pass, &flat.calls[..opaque], vertices);
-        pass.set_pipeline(&self.cutout);
+        pass.set_pipeline(if no_fade {
+            &self.cutout_no_fade
+        } else {
+            &self.cutout
+        });
         flat.draw_paged(pass, &flat.calls[cutout..flat.phase1_calls], vertices);
     }
 
@@ -519,13 +531,18 @@ impl Visbuffer {
         pass: &mut wgpu::RenderPass<'_>,
         flat: &Flat,
         vertices: impl Fn(u32) -> wgpu::BufferSlice<'a> + Copy,
+        no_fade: bool,
     ) {
         // Phase 2 lists each section's opaque runs first, its cutout runs after.
         let split = flat.pass_calls[2] - flat.phase1_calls;
         let total = flat.solid_calls - flat.phase1_calls;
         pass.set_pipeline(&self.opaque);
         flat.draw_phase2(pass, 0..split, vertices);
-        pass.set_pipeline(&self.cutout);
+        pass.set_pipeline(if no_fade {
+            &self.cutout_no_fade
+        } else {
+            &self.cutout
+        });
         flat.draw_phase2(pass, split..total, vertices);
     }
 
@@ -897,6 +914,7 @@ mod tests {
                 plain: dummy_pipeline_ref(layout, label, "", "", None, None, true),
                 hdr: None,
                 msaa: None,
+                no_fade: None,
             }
         };
 

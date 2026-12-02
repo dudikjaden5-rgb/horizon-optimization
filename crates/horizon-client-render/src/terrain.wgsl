@@ -748,6 +748,12 @@ fn apply_fog(color: vec4<f32>, spherical: f32, cylindrical: f32) -> vec4<f32> {
     let in = from_wire(wire);
     return solid_color(in);
 }
+@fragment fn fs_solid_no_fade(wire: TerrainWire) -> @location(0) vec4<f32> {
+    let in = from_wire(wire);
+    let s = solid_uncut_no_fade(in);
+    if s.color.a < 0.5 && (in.layer & 0x8000u) == 0u { discard; }
+    return solid_finish(in, s.texel, s.color, s.du, s.dv);
+}
 // Shader alpha-to-coverage leaves colour alpha available for HDR's light codes.
 // Smooth the cutout threshold over its pixel footprint, then retain 0..4 samples.
 fn cutout_coverage(alpha: f32, opaque: bool) -> u32 {
@@ -766,6 +772,12 @@ struct TerrainMsaa {
 @fragment fn fs_solid_msaa(wire: TerrainWire) -> TerrainMsaa {
     let in = from_wire(wire);
     let s = solid_uncut(in);
+    let mask = cutout_coverage(s.color.a, (in.layer & 0x8000u) != 0u);
+    return TerrainMsaa(solid_finish(in, s.texel, s.color, s.du, s.dv), mask);
+}
+@fragment fn fs_solid_no_fade_msaa(wire: TerrainWire) -> TerrainMsaa {
+    let in = from_wire(wire);
+    let s = solid_uncut_no_fade(in);
     let mask = cutout_coverage(s.color.a, (in.layer & 0x8000u) != 0u);
     return TerrainMsaa(solid_finish(in, s.texel, s.color, s.du, s.dv), mask);
 }
@@ -810,6 +822,13 @@ fn solid_uncut(in: TerrainOut) -> SolidUncut {
     var color = texel * in.color;
     // terrain.fsh: the fade-in mixes toward the fog colour.
     color = mix(globals.fog_color * vec4(1.0, 1.0, 1.0, color.a), color, in.visibility);
+    return SolidUncut(texel, color, du, dv);
+}
+fn solid_uncut_no_fade(in: TerrainOut) -> SolidUncut {
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let texel = sprite_at(in.uv, in.layer & 0x7fffu, du, dv);
+    let color = texel * in.color;
     return SolidUncut(texel, color, du, dv);
 }
 // The rest of a solid pixel's colour once it is kept: emission and fog.

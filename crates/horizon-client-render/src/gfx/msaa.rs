@@ -199,6 +199,19 @@ impl SolidPipeline {
             _ => self.get(hdr),
         }
     }
+
+    /// As [`Self::antialiased`], picking the no-fade variant when `no_fade` is true.
+    pub(super) fn antialiased_for(
+        &self,
+        hdr: bool,
+        msaa: bool,
+        no_fade: bool,
+    ) -> &wgpu::RenderPipeline {
+        if no_fade && let Some(nf) = &self.no_fade {
+            return nf.antialiased(hdr, msaa);
+        }
+        self.antialiased(hdr, msaa)
+    }
 }
 
 struct Targets {

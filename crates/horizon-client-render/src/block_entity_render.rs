@@ -852,6 +852,84 @@ fn sign_text_near(scene: &Scene, pos: [i32; 3]) -> bool {
     scene.spyglass_outline || centre.distance_squared(scene.camera) < 256.0
 }
 
+fn sign_text_transform(hanging: bool, wall: bool, angle: f32, front: bool) -> Mat4 {
+    let s = Vec3::new(1.0, -1.0, 1.0);
+    let mut m = Mat4::IDENTITY;
+    if hanging {
+        // HangingSignRenderer.textTransformation.
+        m *= Mat4::from_translation(Vec3::new(0.5, 0.9375, 0.5))
+            * Mat4::from_rotation_y((-angle).to_radians())
+            * Mat4::from_translation(Vec3::new(0.0, -0.3125, 0.0));
+        if !front {
+            m *= Mat4::from_rotation_y(PI);
+        }
+        m *= Mat4::from_translation(Vec3::new(0.0, -0.32, 0.073))
+            * Mat4::from_scale(s * 0.014_062_5);
+    } else {
+        // StandingSignRenderer.textTransformation.
+        m *= Mat4::from_translation(Vec3::splat(0.5))
+            * Mat4::from_rotation_y((-angle).to_radians());
+        if wall {
+            m *= Mat4::from_translation(Vec3::new(0.0, -0.3125, -0.4375));
+        }
+        if !front {
+            m *= Mat4::from_rotation_y(PI);
+        }
+        m *= Mat4::from_translation(Vec3::new(0.0, 1.0 / 3.0, 0.046_666_667))
+            * Mat4::from_scale(s * 0.010_416_667);
+    }
+    m
+}
+
+fn sign_face_visible(origin: Vec3, hanging: bool, wall: bool, angle: f32, front: bool) -> bool {
+    let m = sign_text_transform(hanging, wall, angle, front);
+    let center = origin + m.w_axis.truncate();
+    let normal = m.z_axis.truncate();
+    center.dot(normal) <= 1e-4
+}
+
+/// Emits front then back sign text vertices, returning the vertex count of the front face.
+fn render_sign_text(
+    scene: &Scene,
+    pos: [i32; 3],
+    kind: &Kind,
+    base: Mat4,
+    packed: u8,
+    cull_backfaces: bool,
+    out: &mut Vec<Vertex>,
+) -> usize {
+    let Kind::Sign {
+        hanging,
+        wall,
+        angle,
+    } = *kind
+    else {
+        return 0;
+    };
+    let Some(data) = (scene.sign)(pos) else {
+        return 0;
+    };
+    let start = out.len();
+    let mut front_len = 0;
+    let near = sign_text_near(scene, pos);
+    for (front, text) in [(true, &data.front), (false, &data.back)] {
+        if !text.is_empty() {
+            let m = base * sign_text_transform(hanging, wall, angle, front);
+            if !cull_backfaces || m.w_axis.truncate().dot(m.z_axis.truncate()) <= 1e-4 {
+                let calls = sign_text_calls(scene, data, text, m, packed, near);
+                match scene.texts {
+                    Some(sink) => sink.borrow_mut().extend(calls),
+                    None => calls.iter().for_each(|c| draw_text(scene, c, out)),
+                }
+            }
+        }
+        if front {
+            front_len = out.len() - start;
+        }
+    }
+    front_len
+}
+
 /// `AbstractSignRenderer.submitSignText`: four centred lines, glowing text
 /// full-bright with an 8x outline in the dark colour. The font colours each
 /// glyph by its style (`Font.StringRenderOutput`): a line's own colour wins,
@@ -1469,6 +1547,7 @@ struct SignTextEntry {
     /// Game time it was last drawn.
     used: i64,
     vertices: Vec<Vertex>,
+    front_len: usize,
     animated: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2991,14 +3070,14 @@ impl BlockEntityRenderer {
     /// state, outline, font, or atlas changed.
     fn sign_text(
         &self,
-        shapes: &BlockEntityShapes,
+        _shapes: &BlockEntityShapes,
         cache: &mut SignTexts,
         scene: &Scene,
         pos: [i32; 3],
         state: u32,
         origin: Vec3,
         packed: u8,
-        lights: (Vec3, Vec3),
+        _lights: (Vec3, Vec3),
         out: &mut Vec<Vertex>,
     ) {
         let Some(data) = (scene.sign)(pos) else {
@@ -3009,6 +3088,7 @@ impl BlockEntityRenderer {
         let glyphs = scene.glyphs;
         let atlas_revision = scene.atlas_revision;
         let sign_revision = scene.sign_revision;
+        let kind = self.kind(state);
         let signs = &mut cache.signs;
         let entry = match signs.entry(pos) {
             std::collections::hash_map::Entry::Occupied(mut occupied) => {
@@ -3027,16 +3107,13 @@ impl BlockEntityRenderer {
                     || entry.animated
                 {
                     entry.vertices.clear();
-                    self.render_one(
-                        shapes,
+                    entry.front_len = render_sign_text(
                         scene,
                         pos,
-                        self.kind(state),
+                        kind,
                         Mat4::IDENTITY,
                         packed,
-                        lights,
                         false,
-                        true,
                         &mut entry.vertices,
                     );
                     entry.state = state;
@@ -3054,16 +3131,13 @@ impl BlockEntityRenderer {
             }
             std::collections::hash_map::Entry::Vacant(vacant) => {
                 let mut vertices = Vec::new();
-                self.render_one(
-                    shapes,
+                let front_len = render_sign_text(
                     scene,
                     pos,
-                    self.kind(state),
+                    kind,
                     Mat4::IDENTITY,
                     packed,
-                    lights,
                     false,
-                    true,
                     &mut vertices,
                 );
                 vacant.insert(SignTextEntry {
@@ -3077,14 +3151,35 @@ impl BlockEntityRenderer {
                     sign_revision,
                     used: now,
                     vertices,
+                    front_len,
                 })
             }
         };
         entry.used = now;
-        out.extend(entry.vertices.iter().map(|v| Vertex {
-            pos: (Vec3::from_array(v.pos) + origin).to_array(),
-            ..*v
-        }));
+        let (emit_front, emit_back) = match *kind {
+            Kind::Sign {
+                hanging,
+                wall,
+                angle,
+            } => (
+                entry.front_len > 0 && sign_face_visible(origin, hanging, wall, angle, true),
+                entry.front_len < entry.vertices.len()
+                    && sign_face_visible(origin, hanging, wall, angle, false),
+            ),
+            _ => (true, true),
+        };
+        let push_range = |out: &mut Vec<Vertex>, slice: &[Vertex]| {
+            out.extend(slice.iter().map(|v| Vertex {
+                pos: (Vec3::from_array(v.pos) + origin).to_array(),
+                ..*v
+            }));
+        };
+        if emit_front {
+            push_range(out, &entry.vertices[..entry.front_len]);
+        }
+        if emit_back {
+            push_range(out, &entry.vertices[entry.front_len..]);
+        }
     }
     /// One block entity at `pos` drawn under `base` with the given packed light
     /// (the parity fixture's entry point).
@@ -3325,50 +3420,8 @@ impl BlockEntityRenderer {
         let none = |_: &str, _: &mut [f32; 9]| {};
         match kind {
             Kind::None => {}
-            Kind::Sign {
-                hanging,
-                wall,
-                angle,
-            } => {
-                let Some(data) = (scene.sign)(pos) else {
-                    return;
-                };
-                let s = Vec3::new(1.0, -1.0, 1.0);
-                for (front, text) in [(true, &data.front), (false, &data.back)] {
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let mut m = base;
-                    if *hanging {
-                        // HangingSignRenderer.textTransformation.
-                        m *= Mat4::from_translation(Vec3::new(0.5, 0.9375, 0.5))
-                            * Mat4::from_rotation_y((-angle).to_radians())
-                            * Mat4::from_translation(Vec3::new(0.0, -0.3125, 0.0));
-                        if !front {
-                            m *= Mat4::from_rotation_y(PI);
-                        }
-                        m *= Mat4::from_translation(Vec3::new(0.0, -0.32, 0.073))
-                            * Mat4::from_scale(s * 0.014_062_5);
-                    } else {
-                        // StandingSignRenderer.textTransformation.
-                        m *= Mat4::from_translation(Vec3::splat(0.5))
-                            * Mat4::from_rotation_y((-angle).to_radians());
-                        if *wall {
-                            m *= Mat4::from_translation(Vec3::new(0.0, -0.3125, -0.4375));
-                        }
-                        if !front {
-                            m *= Mat4::from_rotation_y(PI);
-                        }
-                        m *= Mat4::from_translation(Vec3::new(0.0, 1.0 / 3.0, 0.046_666_667))
-                            * Mat4::from_scale(s * 0.010_416_667);
-                    }
-                    let near = sign_text_near(scene, pos);
-                    let calls = sign_text_calls(scene, data, text, m, packed, near);
-                    match scene.texts {
-                        Some(sink) => sink.borrow_mut().extend(calls),
-                        None => calls.iter().for_each(|c| draw_text(scene, c, out)),
-                    }
-                }
+            Kind::Sign { .. } => {
+                render_sign_text(scene, pos, kind, base, packed, world_aligned, out);
             }
             Kind::Chest {
                 block,
@@ -5546,6 +5599,67 @@ mod tests {
             shapes.texture("chest", "entity/chest/normal", &HashMap::new()),
             "entity/chest/normal"
         );
+    }
+
+    #[test]
+    fn sign_face_visible_respects_wall_and_two_sided_signs() {
+        // Standing sign at (0,0,0) with angle=0 faces +Z on front and -Z on back.
+        // Camera at +Z (origin = (0, 0, -5)) sees front, not back.
+        let cam_front = Vec3::new(0.0, 0.0, -5.0);
+        assert!(sign_face_visible(cam_front, false, false, 0.0, true));
+        assert!(!sign_face_visible(cam_front, false, false, 0.0, false));
+
+        // Camera at -Z (origin = (0, 0, 5)) sees back, not front.
+        let cam_back = Vec3::new(0.0, 0.0, 5.0);
+        assert!(!sign_face_visible(cam_back, false, false, 0.0, true));
+        assert!(sign_face_visible(cam_back, false, false, 0.0, false));
+
+        // Wall sign at angle=0 (mounted on north wall, facing +Z): text plane is at z ~ 0.11.
+        // Camera at z=2 (origin = (0, 0, -2)) sees front; camera at z=-2 (origin = (0, 0, 2)) sees back.
+        assert!(sign_face_visible(
+            Vec3::new(0.0, 0.0, -2.0),
+            false,
+            true,
+            0.0,
+            true
+        ));
+        assert!(!sign_face_visible(
+            Vec3::new(0.0, 0.0, -2.0),
+            false,
+            true,
+            0.0,
+            false
+        ));
+        assert!(!sign_face_visible(
+            Vec3::new(0.0, 0.0, 2.0),
+            false,
+            true,
+            0.0,
+            true
+        ));
+        assert!(sign_face_visible(
+            Vec3::new(0.0, 0.0, 2.0),
+            false,
+            true,
+            0.0,
+            false
+        ));
+
+        // Hanging sign rotated 90 deg: front faces -X, back faces +X.
+        assert!(sign_face_visible(
+            Vec3::new(5.0, 0.0, 0.0),
+            true,
+            false,
+            90.0,
+            true
+        ));
+        assert!(!sign_face_visible(
+            Vec3::new(5.0, 0.0, 0.0),
+            true,
+            false,
+            90.0,
+            false
+        ));
     }
 }
 
