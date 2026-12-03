@@ -1379,6 +1379,13 @@ pub struct BlockEntityShapes {
     closed_chests: HashMap<&'static str, [[Vec<Vertex>; 4]; 2]>,
     /// Closed shulker box geometry: dimension lighting, facing (`SHULKER_FACINGS`).
     closed_shulkers: Option<[[Vec<Vertex>; 6]; 2]>,
+    /// Settled bell geometry: dimension lighting.
+    closed_bell: Option<[Vec<Vertex>; 2]>,
+    /// Settled decorated pot base & blank sides: dimension lighting, horizontal facing.
+    closed_pot_base: Option<[[Vec<Vertex>; 4]; 2]>,
+    closed_pot_sides: Option<[[Vec<Vertex>; 4]; 2]>,
+    /// Copper golem statue geometry by pose key: dimension lighting, horizontal facing.
+    closed_copper_golems: HashMap<&'static str, [[Vec<Vertex>; 4]; 2]>,
     /// A `.jem`'s texture (atlas name) by model, drawn instead of vanilla's.
     textures: HashMap<&'static str, String>,
 }
@@ -1392,6 +1399,12 @@ const CHEST_MODELS: [&str; 7] = [
     "trapped_chest_right",
     "ender_chest",
 ];
+const COPPER_GOLEM_MODELS: [&str; 4] = [
+    "copper_golem",
+    "copper_golem_running",
+    "copper_golem_sitting",
+    "copper_golem_star",
+];
 impl BlockEntityShapes {
     fn new(
         models: HashMap<&'static str, ModelPart>,
@@ -1402,10 +1415,21 @@ impl BlockEntityShapes {
             .filter_map(|key| Some((*key, closed_chest(models.get(key)?))))
             .collect();
         let closed_shulkers = models.get("shulker_box").map(closed_shulker);
+        let closed_bell = models.get("bell").map(closed_bell);
+        let closed_pot_base = models.get("decorated_pot_base").map(closed_pot_base);
+        let closed_pot_sides = models.get("decorated_pot_sides").map(closed_pot_sides);
+        let closed_copper_golems = COPPER_GOLEM_MODELS
+            .iter()
+            .filter_map(|key| Some((*key, closed_copper_golem(models.get(key)?))))
+            .collect();
         Self {
             models,
             closed_chests,
             closed_shulkers,
+            closed_bell,
+            closed_pot_base,
+            closed_pot_sides,
+            closed_copper_golems,
             textures,
         }
     }
@@ -1516,6 +1540,494 @@ fn closed_shulker(model: &ModelPart) -> [[Vec<Vertex>; 6]; 2] {
             vertices
         })
     })
+}
+
+fn closed_bell(model: &ModelPart) -> [Vec<Vertex>; 2] {
+    [false, true].map(|nether| {
+        let mut vertices = Vec::new();
+        draw_part(
+            model,
+            "root",
+            Mat4::IDENTITY,
+            &|_, _| {},
+            Paint {
+                sprite: Rect {
+                    u0: 0.0,
+                    v0: 0.0,
+                    u1: 1.0,
+                    v1: 1.0,
+                    w: 16,
+                    h: 16,
+                },
+                tint: 0xFFFFFF,
+                light: 0,
+                lights: diffuse_lights(nether),
+                glow: None,
+            },
+            &mut vertices,
+        );
+        vertices
+    })
+}
+
+fn closed_pot_base(model: &ModelPart) -> [[Vec<Vertex>; 4]; 2] {
+    [false, true].map(|nether| {
+        [0.0f32, 90.0, 180.0, 270.0].map(|y_rot| {
+            let mut vertices = Vec::new();
+            let m = around(
+                Mat4::from_rotation_y((180.0 - y_rot).to_radians()),
+                Vec3::splat(0.5),
+            );
+            draw_part(
+                model,
+                "root",
+                m,
+                &|_, _| {},
+                Paint {
+                    sprite: Rect {
+                        u0: 0.0,
+                        v0: 0.0,
+                        u1: 1.0,
+                        v1: 1.0,
+                        w: 16,
+                        h: 16,
+                    },
+                    tint: 0xFFFFFF,
+                    light: 0,
+                    lights: diffuse_lights(nether),
+                    glow: None,
+                },
+                &mut vertices,
+            );
+            vertices
+        })
+    })
+}
+
+fn closed_pot_sides(model: &ModelPart) -> [[Vec<Vertex>; 4]; 2] {
+    [false, true].map(|nether| {
+        [0.0f32, 90.0, 180.0, 270.0].map(|y_rot| {
+            let mut vertices = Vec::new();
+            let m = around(
+                Mat4::from_rotation_y((180.0 - y_rot).to_radians()),
+                Vec3::splat(0.5),
+            );
+            let paint = Paint {
+                sprite: Rect {
+                    u0: 0.0,
+                    v0: 0.0,
+                    u1: 1.0,
+                    v1: 1.0,
+                    w: 16,
+                    h: 16,
+                },
+                tint: 0xFFFFFF,
+                light: 0,
+                lights: diffuse_lights(nether),
+                glow: None,
+            };
+            for side in ["back", "left", "right", "front"] {
+                if let Some(part) = model.child(side) {
+                    draw_part(part, side, m, &|_, _| {}, paint, &mut vertices);
+                }
+            }
+            vertices
+        })
+    })
+}
+
+fn closed_copper_golem(model: &ModelPart) -> [[Vec<Vertex>; 4]; 2] {
+    [false, true].map(|nether| {
+        [0.0f32, 90.0, 180.0, 270.0].map(|y_rot| {
+            let mut vertices = Vec::new();
+            let m = Mat4::from_translation(Vec3::new(0.5, 0.0, 0.5))
+                * Mat4::from_rotation_y((-y_rot).to_radians());
+            draw_part(
+                model,
+                "root",
+                m,
+                &|name, p| {
+                    if name == "root" {
+                        p[1] = 0.0;
+                        p[5] = PI;
+                    }
+                },
+                Paint {
+                    sprite: Rect {
+                        u0: 0.0,
+                        v0: 0.0,
+                        u1: 1.0,
+                        v1: 1.0,
+                        w: 16,
+                        h: 16,
+                    },
+                    tint: 0xFFFFFF,
+                    light: 0,
+                    lights: diffuse_lights(nether),
+                    glow: None,
+                },
+                &mut vertices,
+            );
+            vertices
+        })
+    })
+}
+
+/// Entity textures for settled block entities that EBE-style baking can emit
+/// directly into the terrain mesh's `Sprites` array.
+pub const STATIC_BLOCK_ENTITY_TEXTURES: &[&str] = &[
+    "entity/chest/normal",
+    "entity/chest/normal_left",
+    "entity/chest/normal_right",
+    "entity/chest/trapped",
+    "entity/chest/trapped_left",
+    "entity/chest/trapped_right",
+    "entity/chest/ender",
+    "entity/chest/christmas",
+    "entity/chest/christmas_left",
+    "entity/chest/christmas_right",
+    "entity/chest/copper",
+    "entity/chest/copper_left",
+    "entity/chest/copper_right",
+    "entity/chest/copper_exposed",
+    "entity/chest/copper_exposed_left",
+    "entity/chest/copper_exposed_right",
+    "entity/chest/copper_weathered",
+    "entity/chest/copper_weathered_left",
+    "entity/chest/copper_weathered_right",
+    "entity/chest/copper_oxidized",
+    "entity/chest/copper_oxidized_left",
+    "entity/chest/copper_oxidized_right",
+    "entity/shulker/shulker",
+    "entity/shulker/shulker_white",
+    "entity/shulker/shulker_orange",
+    "entity/shulker/shulker_magenta",
+    "entity/shulker/shulker_light_blue",
+    "entity/shulker/shulker_yellow",
+    "entity/shulker/shulker_lime",
+    "entity/shulker/shulker_pink",
+    "entity/shulker/shulker_gray",
+    "entity/shulker/shulker_light_gray",
+    "entity/shulker/shulker_cyan",
+    "entity/shulker/shulker_purple",
+    "entity/shulker/shulker_blue",
+    "entity/shulker/shulker_brown",
+    "entity/shulker/shulker_green",
+    "entity/shulker/shulker_red",
+    "entity/shulker/shulker_black",
+    "entity/bell/bell_body",
+    "entity/decorated_pot/decorated_pot_base",
+    "entity/decorated_pot/decorated_pot_side",
+    "entity/copper_golem/copper_golem",
+    "entity/copper_golem/copper_golem_exposed",
+    "entity/copper_golem/copper_golem_weathered",
+    "entity/copper_golem/copper_golem_oxidized",
+];
+
+struct StaticBakePart {
+    vertices: [Vec<Vertex>; 2],
+    layer: u16,
+    translucent: bool,
+    opaque: bool,
+}
+
+struct StaticBakeEntry {
+    parts: Vec<StaticBakePart>,
+    other_offset: Option<[i32; 3]>,
+}
+
+/// Pre-baked EBE-style templates for settled chests, shulkers, bells, decorated
+/// pots, and copper golem statues, indexed by `BlockStateId`.
+pub struct StaticBlockEntityBaker {
+    entries: Vec<Option<StaticBakeEntry>>,
+}
+
+impl StaticBlockEntityBaker {
+    pub fn load(
+        root: &ResourceRoot,
+        registry: &BlockRegistry,
+        sprite_layers: &std::collections::BTreeMap<String, u32>,
+        translucent_layers: &[bool],
+        opaque_layers: &[bool],
+    ) -> Result<Self> {
+        let raw = std::fs::read(root.prepared().join("entity-models.json"))?;
+        let all: Value = serde_json::from_slice(&raw)?;
+        let models: HashMap<&'static str, ModelPart> = MODELS
+            .iter()
+            .filter_map(|(key, layer)| all.get(*layer).map(|v| (*key, ModelPart::parse(v))))
+            .collect();
+        let vanilla = BlockEntityShapes::new(models.clone(), HashMap::new());
+        let shapes = Self::load_shapes(root.source(), &models)
+            .unwrap_or_else(|| BlockEntityShapes::new(models, HashMap::new()));
+        Ok(Self::from_shapes(
+            &shapes,
+            &vanilla,
+            registry,
+            sprite_layers,
+            translucent_layers,
+            opaque_layers,
+        ))
+    }
+
+    fn load_shapes(
+        source: &ResourceSource,
+        vanilla: &HashMap<&'static str, ModelPart>,
+    ) -> Option<BlockEntityShapes> {
+        let (models, textures) = crate::block_entity_cem::reshape(source, vanilla)?;
+        Some(BlockEntityShapes::new(models, textures))
+    }
+
+    fn from_shapes(
+        shapes: &BlockEntityShapes,
+        vanilla: &BlockEntityShapes,
+        registry: &BlockRegistry,
+        sprite_layers: &std::collections::BTreeMap<String, u32>,
+        translucent_layers: &[bool],
+        opaque_layers: &[bool],
+    ) -> Self {
+        let lookup_layer = |name: &str| -> Option<(u16, bool, bool)> {
+            let key = if name.contains(':') {
+                name.to_owned()
+            } else {
+                format!("minecraft:{name}")
+            };
+            let &layer_u32 = sprite_layers.get(&key)?;
+            let layer = u16::try_from(layer_u32).ok()?;
+            let translucent = translucent_layers
+                .get(layer_u32 as usize)
+                .copied()
+                .unwrap_or(false);
+            let opaque = opaque_layers
+                .get(layer_u32 as usize)
+                .copied()
+                .unwrap_or(true);
+            Some((layer, translucent, opaque))
+        };
+        let xmas = extended_christmas();
+        let entries = (0..registry.len())
+            .map(|id| {
+                let state = registry.state(BlockStateId(id as u32))?;
+                let kind = classify(&state.name, &|k| {
+                    state.properties.get(k).map(ToOwned::to_owned)
+                });
+                match kind {
+                    Kind::Chest {
+                        block,
+                        texture,
+                        part,
+                        y_rot,
+                        double_with,
+                    } => {
+                        let texture = if matches!(block.as_str(), "chest" | "trapped_chest") && xmas {
+                            match part {
+                                ChestPart::Single => "entity/chest/christmas",
+                                ChestPart::Left => "entity/chest/christmas_left",
+                                ChestPart::Right => "entity/chest/christmas_right",
+                            }
+                        } else {
+                            texture
+                        };
+                        let sh = if matches!(block.as_str(), "chest" | "trapped_chest" | "ender_chest")
+                        {
+                            shapes
+                        } else {
+                            vanilla
+                        };
+                        let (own, chest) = match (block.as_str(), part) {
+                            ("trapped_chest", ChestPart::Single) => ("trapped_chest", "chest"),
+                            ("trapped_chest", ChestPart::Left) => {
+                                ("trapped_chest_left", "double_chest_left")
+                            }
+                            ("trapped_chest", ChestPart::Right) => {
+                                ("trapped_chest_right", "double_chest_right")
+                            }
+                            ("ender_chest", _) => ("ender_chest", "chest"),
+                            (_, ChestPart::Single) => ("chest", "chest"),
+                            (_, ChestPart::Left) => ("double_chest_left", "double_chest_left"),
+                            (_, ChestPart::Right) => ("double_chest_right", "double_chest_right"),
+                        };
+                        let key = if sh.models.contains_key(own) { own } else { chest };
+                        let tex = sh.textures.get(key).map_or(texture, String::as_str);
+                        let (layer, translucent, opaque) = lookup_layer(tex)?;
+                        let closed = sh.closed_chests.get(key)?;
+                        let r = (y_rot as usize / 90) & 3;
+                        Some(StaticBakeEntry {
+                            parts: vec![StaticBakePart {
+                                vertices: [closed[0][r].clone(), closed[1][r].clone()],
+                                layer,
+                                translucent,
+                                opaque,
+                            }],
+                            other_offset: double_with,
+                        })
+                    }
+                    Kind::Shulker { texture, facing } => {
+                        let tex = shapes
+                            .textures
+                            .get("shulker_box")
+                            .map_or(texture.as_str(), String::as_str);
+                        let (layer, translucent, opaque) = lookup_layer(tex)?;
+                        let closed = shapes.closed_shulkers.as_ref()?;
+                        let f = shulker_facing_index(facing);
+                        Some(StaticBakeEntry {
+                            parts: vec![StaticBakePart {
+                                vertices: [closed[0][f].clone(), closed[1][f].clone()],
+                                layer,
+                                translucent,
+                                opaque,
+                            }],
+                            other_offset: None,
+                        })
+                    }
+                    Kind::Bell => {
+                        let tex = shapes
+                            .textures
+                            .get("bell")
+                            .map_or("entity/bell/bell_body", String::as_str);
+                        let (layer, translucent, opaque) = lookup_layer(tex)?;
+                        let closed = shapes.closed_bell.as_ref()?;
+                        Some(StaticBakeEntry {
+                            parts: vec![StaticBakePart {
+                                vertices: [closed[0].clone(), closed[1].clone()],
+                                layer,
+                                translucent,
+                                opaque,
+                            }],
+                            other_offset: None,
+                        })
+                    }
+                    Kind::DecoratedPot { y_rot } => {
+                        let base_tex = shapes
+                            .textures
+                            .get("decorated_pot_base")
+                            .map_or("entity/decorated_pot/decorated_pot_base", String::as_str);
+                        let side_tex = shapes
+                            .textures
+                            .get("decorated_pot_sides")
+                            .map_or("entity/decorated_pot/decorated_pot_side", String::as_str);
+                        let (l1, t1, o1) = lookup_layer(base_tex)?;
+                        let (l2, t2, o2) = lookup_layer(side_tex)?;
+                        let closed_base = shapes.closed_pot_base.as_ref()?;
+                        let closed_sides = shapes.closed_pot_sides.as_ref()?;
+                        let r = (y_rot as usize / 90) & 3;
+                        Some(StaticBakeEntry {
+                            parts: vec![
+                                StaticBakePart {
+                                    vertices: [closed_base[0][r].clone(), closed_base[1][r].clone()],
+                                    layer: l1,
+                                    translucent: t1,
+                                    opaque: o1,
+                                },
+                                StaticBakePart {
+                                    vertices: [
+                                        closed_sides[0][r].clone(),
+                                        closed_sides[1][r].clone(),
+                                    ],
+                                    layer: l2,
+                                    translucent: t2,
+                                    opaque: o2,
+                                },
+                            ],
+                            other_offset: None,
+                        })
+                    }
+                    Kind::CopperGolem {
+                        texture,
+                        pose,
+                        facing,
+                    } => {
+                        let key = match pose {
+                            "running" => "copper_golem_running",
+                            "sitting" => "copper_golem_sitting",
+                            "star" => "copper_golem_star",
+                            _ => "copper_golem",
+                        };
+                        let (layer, translucent, opaque) = lookup_layer(texture)?;
+                        let closed = shapes.closed_copper_golems.get(key)?;
+                        let r = (y_rot(opposite(facing)) as usize / 90) & 3;
+                        Some(StaticBakeEntry {
+                            parts: vec![StaticBakePart {
+                                vertices: [closed[0][r].clone(), closed[1][r].clone()],
+                                layer,
+                                translucent,
+                                opaque,
+                            }],
+                            other_offset: None,
+                        })
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        Self { entries }
+    }
+
+    #[inline]
+    pub fn can_bake(&self, state: BlockStateId) -> bool {
+        self.entries
+            .get(state.0 as usize)
+            .is_some_and(Option::is_some)
+    }
+
+    pub fn bake(
+        &self,
+        state: BlockStateId,
+        local: [i32; 3],
+        nether: bool,
+        light_at: impl Fn([i32; 3]) -> u8,
+        solid: &mut Vec<crate::mesher::TerrainVertex>,
+        solid_tints: &mut Vec<u32>,
+        translucent: &mut Vec<crate::mesher::TerrainVertex>,
+    ) -> bool {
+        let Some(entry) = self.entries.get(state.0 as usize).and_then(Option::as_ref) else {
+            return false;
+        };
+        let mut packed = light_at(local);
+        if let Some(d) = entry.other_offset {
+            let l = light_at([local[0] + d[0], local[1] + d[1], local[2] + d[2]]);
+            packed = (packed >> 4).max(l >> 4) << 4 | (packed & 15).max(l & 15);
+        }
+        let light = vertex_light(packed) as u16;
+        let ox = local[0] as f32;
+        let oy = local[1] as f32;
+        let oz = local[2] as f32;
+        for part in &entry.parts {
+            let verts = &part.vertices[usize::from(nether)];
+            let layer = if part.opaque {
+                part.layer | crate::mesher::OPAQUE_LAYER
+            } else {
+                part.layer
+            };
+            if part.translucent {
+                translucent.reserve(verts.len());
+                for v in verts {
+                    translucent.push(crate::mesher::TerrainVertex::new(
+                        [v.pos[0] + ox, v.pos[1] + oy, v.pos[2] + oz],
+                        v.uv,
+                        layer,
+                        v.color,
+                        light,
+                    ));
+                }
+            } else {
+                solid.reserve(verts.len());
+                solid_tints.reserve(verts.len() / 4);
+                for v in verts {
+                    solid.push(crate::mesher::TerrainVertex::new(
+                        [v.pos[0] + ox, v.pos[1] + oy, v.pos[2] + oz],
+                        v.uv,
+                        layer,
+                        v.color,
+                        light,
+                    ));
+                }
+                for _ in 0..verts.len() / 4 {
+                    solid_tints.push(crate::mesher::packed::WHITE);
+                }
+            }
+        }
+        true
+    }
 }
 /// Laid-out sign text by position. `AbstractSignRenderer` lays the text out
 /// again each frame, glyph by glyph; its vertices only change with what is

@@ -1722,3 +1722,130 @@ fn lights_skips_empty_and_filters_by_particle_type_bitmask() {
     assert_eq!(lights[0], ([3.0, 5.0, 6.0], 0x00FF_7F00, 8.0, 0.5));
     assert_eq!(lights[1], ([7.0, 8.0, 9.0], 0x00FF_7F00, 8.0, 1.0));
 }
+
+#[test]
+fn render_culled_instanced_matches_culled_and_falls_back_for_rolled_and_additive() {
+    let rect = Rect {
+        u0: 0.25,
+        v0: 0.5,
+        u1: 0.5,
+        v1: 0.75,
+        w: 16,
+        h: 16,
+    };
+    let mut atlas = HashMap::new();
+    atlas.insert("minecraft:particle/smoke_0".to_string(), rect);
+    let mut engine = ParticleEngine::new(
+        &ResourceSource::indexed(Default::default()),
+        &atlas,
+        &HashSet::new(),
+    );
+    engine.rects.push(Some(rect));
+
+    let mut standard = Particle::blank(ParticleType::Smoke, [1.5, 2.5, -3.5]);
+    standard.size = 0.25;
+    standard.lifetime = 20;
+    standard.sprite = Sprite::Index(0);
+    standard.rgba = [0.5, 0.25, 0.75, 1.0];
+
+    let mut rolled = Particle::blank(ParticleType::Smoke, [2.5, 2.5, -3.5]);
+    rolled.size = 0.3;
+    rolled.lifetime = 20;
+    rolled.roll = 0.5;
+    rolled.sprite = Sprite::Index(0);
+
+    let mut additive = Particle::blank(ParticleType::Flame, [3.5, 2.5, -3.5]);
+    additive.size = 0.2;
+    additive.lifetime = 20;
+    additive.additive = true;
+    additive.sprite = Sprite::Index(0);
+
+    engine.particles.extend([standard, rolled, additive]);
+
+    let mut ref_out = Vec::new();
+    engine.render_culled(
+        DVec3::ZERO,
+        Quat::IDENTITY,
+        0.5,
+        1000.0,
+        false,
+        None,
+        &mut |_, _| false,
+        &|_| 0xA5,
+        &mut ref_out,
+    );
+    // Standard + rolled emit 8 vertices in `out`; additive goes to `engine.additive`.
+    assert_eq!(ref_out.len(), 8);
+    assert_eq!(engine.additive.lock().unwrap().len(), 4);
+
+    let mut inst_out = Vec::new();
+    let mut opaque_inst = Vec::new();
+    let mut translucent_inst = Vec::new();
+    engine.render_culled_instanced(
+        DVec3::ZERO,
+        Quat::IDENTITY,
+        0.5,
+        1000.0,
+        false,
+        None,
+        &mut |_, _| false,
+        &|_| 0xA5,
+        &mut inst_out,
+        &mut opaque_inst,
+        &mut translucent_inst,
+    );
+    // Rolled falls back to `inst_out` (4 verts); additive goes to `engine.additive`;
+    // standard goes to `opaque_inst` (1 instance).
+    assert_eq!(inst_out.len(), 4);
+    assert_eq!(opaque_inst.len(), 1);
+    assert!(translucent_inst.is_empty());
+    assert_eq!(engine.additive.lock().unwrap().len(), 4);
+
+    let inst = opaque_inst[0];
+    assert_eq!(inst.center, [1.5, 2.5, -3.5]);
+    assert_eq!(inst.color, ref_out[0].color);
+    let expected_size_bits = u32::from(half::f16::from_f32(0.25).to_bits());
+    assert_eq!(inst.size_light_tier & 0xFFFF, expected_size_bits);
+    assert_eq!((inst.size_light_tier >> 16) & 0xFF, 0xA5);
+    assert_eq!(
+        inst.uv0,
+        crate::render_geometry::ParticleInstance::pack_uv(0.25, 0.5)
+    );
+    assert_eq!(
+        inst.uv1,
+        crate::render_geometry::ParticleInstance::pack_uv(0.5, 0.75)
+    );
+
+    // Translucent sprite routes to `translucent_inst`.
+    let mut translucent_set = HashSet::new();
+    translucent_set.insert("minecraft:particle/smoke_0".to_string());
+    let mut t_engine = ParticleEngine::new(
+        &ResourceSource::indexed(Default::default()),
+        &atlas,
+        &translucent_set,
+    );
+    let mut t_p = Particle::blank(ParticleType::Smoke, [0.5, 1.5, -2.5]);
+    t_p.size = 0.25;
+    t_p.lifetime = 20;
+    t_p.sprite = Sprite::Named("minecraft:particle/smoke_0".to_string());
+    t_engine.particles.push(t_p);
+    let mut t_out = Vec::new();
+    let mut t_opaque = Vec::new();
+    let mut t_translucent = Vec::new();
+    t_engine.render_culled_instanced(
+        DVec3::ZERO,
+        Quat::IDENTITY,
+        0.5,
+        1000.0,
+        false,
+        None,
+        &mut |_, _| false,
+        &|_| 0xF0,
+        &mut t_out,
+        &mut t_opaque,
+        &mut t_translucent,
+    );
+    assert!(t_out.is_empty());
+    assert!(t_opaque.is_empty());
+    assert_eq!(t_translucent.len(), 1);
+}

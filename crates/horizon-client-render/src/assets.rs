@@ -108,6 +108,8 @@ pub struct RenderAssets {
     pub mod_animations: crate::mod_animations::Animations,
     /// The mods' registered render pipelines as this load built them.
     pub mod_pipelines: crate::mod_pipelines::Pipelines,
+    /// Pre-baked EBE-style templates for settled chests, shulkers, bells, pots, and statues.
+    pub static_block_entities: Option<Arc<crate::block_entity_render::StaticBlockEntityBaker>>,
     /// Counts up on every successful resource load, including model-only changes.
     /// Only publishing this store invalidates the previous store's model handles and sprites.
     pub generation: u64,
@@ -475,6 +477,9 @@ impl RenderAssets {
         // overlays skip shared layers.
         if draws {
             emissive = crate::native_emissive::load_optifine(root.source(), &mut sprites);
+            for tex in crate::block_entity_render::STATIC_BLOCK_ENTITY_TEXTURES {
+                let _ = sprites.insert(&format!("minecraft:{tex}"));
+            }
         }
         sprites.save_disk_cache();
         if draws {
@@ -484,6 +489,19 @@ impl RenderAssets {
         }
         // `finish` grows the buffer by doubling: keep only the bytes in use.
         sprites.pixels.shrink_to_fit();
+        let static_block_entities = if draws {
+            crate::block_entity_render::StaticBlockEntityBaker::load(
+                root,
+                registry,
+                &sprites.layers,
+                &sprites.translucent,
+                &sprites.opaque,
+            )
+            .ok()
+            .map(Arc::new)
+        } else {
+            None
+        };
         let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         Ok(Self {
             sprite_size: sprites.size,
@@ -508,6 +526,7 @@ impl RenderAssets {
             mod_animations: crate::mod_animations::Animations::load(root.source()),
             // A required pipeline that doesn't build fails the load: nothing of it is published.
             mod_pipelines: crate::mod_pipelines::Pipelines::load(root.source(), generation)?,
+            static_block_entities,
             generation,
         })
     }

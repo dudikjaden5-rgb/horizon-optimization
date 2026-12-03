@@ -2520,8 +2520,19 @@ impl Mesher<'_> {
         &mut self,
         region: &[[Option<&Chunk>; 3]; 3],
         sy: i32,
+        out: SectionMesh,
+        scratch: &mut MeshScratch,
+    ) -> SectionMesh {
+        self.mesh_reusing_with_unbaked(region, sy, out, scratch, None)
+    }
+
+    pub fn mesh_reusing_with_unbaked(
+        &mut self,
+        region: &[[Option<&Chunk>; 3]; 3],
+        sy: i32,
         mut out: SectionMesh,
         scratch: &mut MeshScratch,
+        unbaked_block_entities: Option<&crate::fast_hash::FxHashSet<[i32; 3]>>,
     ) -> SectionMesh {
         out.clear();
         let center = region[1][1].expect("centre chunk");
@@ -2642,9 +2653,31 @@ impl Mesher<'_> {
                         continue;
                     }
                     let state = &info[id as usize];
-                    if state.block_entity {
-                        out.block_entities
-                            .push(([center.x * 16 + x, base_y + y, center.z * 16 + z], id));
+                    let world_pos = [center.x * 16 + x, base_y + y, center.z * 16 + z];
+                    let baked = if state.block_entity
+                        && !self.shader_pack
+                        && !self.looks
+                        && !unbaked_block_entities.is_some_and(|set| set.contains(&world_pos))
+                        && let Some(baker) = &self.render.static_block_entities
+                        && baker.can_bake(BlockStateId(id))
+                    {
+                        if hidden[(y * 16 + z) as usize] >> x & 1 == 0 {
+                            baker.bake(
+                                BlockStateId(id),
+                                [x, y, z],
+                                self.nether_shading,
+                                |p| pad.light[pi(p[0], p[1], p[2])],
+                                &mut out.solid,
+                                &mut out.solid_tints,
+                                &mut out.translucent,
+                            );
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    if state.block_entity && !baked {
+                        out.block_entities.push((world_pos, id));
                     }
                     if state.emission > 0 {
                         out.lights

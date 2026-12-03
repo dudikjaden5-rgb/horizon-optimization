@@ -284,6 +284,7 @@ struct MeshSettings {
     translucent_layers: Arc<[bool]>,
     block_layers: Arc<crate::mesher::BlockLayerTable>,
     leaf_culling: LeafCullingMode,
+    unbaked_block_entities: Option<Arc<crate::fast_hash::FxHashSet<[i32; 3]>>>,
 }
 enum Job {
     Generate(i32, i32),
@@ -979,6 +980,7 @@ pub struct Streaming {
     pub block_layers: Arc<crate::mesher::BlockLayerTable>,
     /// What the mesher does with leaf faces inside a canopy (`LeafCullingMode`).
     pub leaf_culling: LeafCullingMode,
+    pub unbaked_block_entities: Option<Arc<crate::fast_hash::FxHashSet<[i32; 3]>>>,
     /// Incremental relighting of block edits on lit chunks (see `light::relight`).
     light_tables: Arc<LightTables>,
     /// Applied edits by sequence, replayed onto light jobs snapshotted before them.
@@ -1587,6 +1589,7 @@ impl Streaming {
             translucent_layers: Arc::from([]),
             block_layers: Arc::default(),
             leaf_culling: LeafCullingMode::Off,
+            unbaked_block_entities: None,
             light_tables,
             light_log: Vec::new(),
             light_edit_sequence: 0,
@@ -5154,6 +5157,7 @@ mod tests {
             translucent_layers: Arc::from([]),
             block_layers: Arc::default(),
             leaf_culling: LeafCullingMode::Off,
+            unbaked_block_entities: None,
         };
         let mut meshed = FxHashSet::default();
         let mut meshing = FxHashMap::default();

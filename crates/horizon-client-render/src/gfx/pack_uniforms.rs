@@ -2780,6 +2780,8 @@ pub(super) mod initial_history_tests {
             shadow_cache: false,
             water_plane: None,
             weather: &[],
+            opaque_particles: &[],
+            translucent_particles: &[],
             weather_time: crate::weather::Time::new(0, 0.0),
             camera: glam::DVec3::new(0.5, 100.0, 0.5),
             yaw: 0.0,

@@ -500,6 +500,8 @@ impl Scene {
         Frame {
             weather: &[],
             hand_items: &[],
+            opaque_particles: &[],
+            translucent_particles: &[],
             weather_time: crate::weather::Time::new(0, 0.0),
             camera: DVec3::from_array(f.camera),
             yaw: f.yaw,

@@ -17,6 +17,55 @@ pub struct Vertex {
     /// The `GLINT_TEXTURING` atlas UV for a foil item quad; zero elsewhere.
     pub glint_uv: [f32; 2],
 }
+
+/// Compact 28-byte instance record for standard camera-facing billboard particles,
+/// expanded into 4 quad vertices in `entity.wgsl`'s `vs_particle`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ParticleInstance {
+    /// Camera-relative particle center.
+    pub center: [f32; 3],
+    /// Packed `u0 | (v0 << 16)` as 16-bit unorms.
+    pub uv0: u32,
+    /// Packed `u1 | (v1 << 16)` as 16-bit unorms.
+    pub uv1: u32,
+    /// RGBA8 unorm tint & alpha.
+    pub color: u32,
+    /// Bits 0..16: `size` as IEEE f16; bits 16..24: packed `(sky << 4) | block`;
+    /// bits 24..32: HDR tier (`u8`).
+    pub size_light_tier: u32,
+}
+
+impl ParticleInstance {
+    #[inline]
+    pub fn pack_uv(u: f32, v: f32) -> u32 {
+        let u16_val = (u.clamp(0.0, 1.0) * 65535.0).round() as u32;
+        let v16_val = (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
+        u16_val | (v16_val << 16)
+    }
+
+    #[inline]
+    pub fn new(
+        center: [f32; 3],
+        uv: [f32; 4],
+        color: u32,
+        size: f32,
+        light: u32,
+        tier: u8,
+    ) -> Self {
+        let sky = ((light & 0xff) / 16).min(15);
+        let block = (((light >> 8) & 0xff) / 16).min(15);
+        let light_byte = (sky << 4) | block;
+        let size_bits = u32::from(half::f16::from_f32(size).to_bits());
+        Self {
+            center,
+            uv0: Self::pack_uv(uv[0], uv[1]),
+            uv1: Self::pack_uv(uv[2], uv[3]),
+            color,
+            size_light_tier: size_bits | (light_byte << 16) | (u32::from(tier) << 24),
+        }
+    }
+}
 /// Where a run of `Frame::entities` begins, and what it is (slice 7): the run lasts until the
 /// next span. Recorded only while a shader pack draws entities, so Horizon's own frames carry
 /// none; Horizon itself still draws the whole list at once.

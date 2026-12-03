@@ -10,6 +10,7 @@ use crate::{
     fast_hash::FxHashMap,
     hud::Rect,
     mesher::Vertex,
+    render_geometry::ParticleInstance,
     world::World,
 };
 use glam::{DVec3, Quat, Vec3 as FVec3};
@@ -1152,6 +1153,8 @@ pub struct ParticleEngine {
     /// How many live particles it takes to tick them on several threads (`tick_all`), and how many threads.
     parallel_min: usize,
     parallel_threads: usize,
+    /// Reusable scratch buffer for `simple::tick_all` to avoid per-tick allocation.
+    simple_handled_scratch: Vec<simple::Simple>,
     /// Resource packs' Polytone custom particle types (#11486).
     polytone: Option<std::sync::Arc<polytone::Registry>>,
     /// Vanilla particle types a pack replaces with a custom one of the same id
@@ -1380,6 +1383,7 @@ impl ParticleEngine {
             parallel_min: PARALLEL_MIN,
             live_limit: None,
             parallel_threads: parallel_threads(),
+            simple_handled_scratch: Vec::new(),
             polytone: None,
             polytone_overrides: FxHashMap::default(),
             polytone_gpu: Vec::new(),
@@ -4651,6 +4655,52 @@ impl ParticleEngine {
             &mut occluded,
             light_at,
             out,
+            None,
+        );
+    }
+
+    /// Render particles, emitting standard camera-facing billboard particles into
+    /// compact 28-byte [`ParticleInstance`] buffers while keeping Polytone 3D,
+    /// mod particle groups, rotated/rolled, and additive particles on `out`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_culled_instanced(
+        &self,
+        camera: DVec3,
+        base: Quat,
+        partial: f32,
+        pixel_focal_length: f32,
+        culling_enabled: bool,
+        frustum: Option<&crate::gfx::JoinedFrusta>,
+        mut occluded: impl FnMut([f64; 3], [f64; 3]) -> bool,
+        light_at: &dyn Fn([i32; 3]) -> u8,
+        out: &mut Vec<Vertex>,
+        opaque_instances: &mut Vec<ParticleInstance>,
+        translucent_instances: &mut Vec<ParticleInstance>,
+    ) {
+        if !culling_enabled {
+            self.render_inner::<false>(
+                camera,
+                base,
+                partial,
+                0.0,
+                frustum,
+                &mut |_, _| false,
+                light_at,
+                out,
+                Some((opaque_instances, translucent_instances)),
+            );
+            return;
+        }
+        self.render_inner::<true>(
+            camera,
+            base,
+            partial,
+            pixel_focal_length,
+            frustum,
+            &mut occluded,
+            light_at,
+            out,
+            Some((opaque_instances, translucent_instances)),
         );
     }
 
@@ -4682,6 +4732,7 @@ impl ParticleEngine {
         light_cache: &mut FrameLightCache<'_>,
         light_at: &dyn Fn([i32; 3]) -> u8,
         out: &mut Vec<Vertex>,
+        mut instanced: Option<&mut (&mut Vec<ParticleInstance>, &mut Vec<ParticleInstance>)>,
         additive_guard: &mut Option<MutexGuard<'s, Vec<Vertex>>>,
         additive_cleared: &mut bool,
     ) {
@@ -4841,7 +4892,36 @@ impl ParticleEngine {
                     0
                 }
             };
-            let layer_hdr = overlay | (u32::from(hdr_tier(p.ty)) << 16);
+            let tier = hdr_tier(p.ty);
+            if let Some((opaque_inst, translucent_inst)) = instanced.as_deref_mut()
+                && blend.is_none()
+                && !p.additive
+                && p.model.is_none()
+                && p.orientation == polytone_gpu::Orientation::Camera
+                && p.roll == 0.0
+                && p.o_roll == 0.0
+                && !matches!(
+                    p.behaviour,
+                    Behaviour::Shriek { .. } | Behaviour::Vibration { .. }
+                )
+            {
+                let (du, dv) = (r.u1 - r.u0, r.v1 - r.v0);
+                let uv = [
+                    r.u0 + du * p.uv[0],
+                    r.v0 + dv * p.uv[1],
+                    r.u0 + du * p.uv[2],
+                    r.v0 + dv * p.uv[3],
+                ];
+                let inst =
+                    ParticleInstance::new(center.to_array(), uv, color, size, light, tier);
+                if sprite_translucent {
+                    translucent_inst.push(inst);
+                } else {
+                    opaque_inst.push(inst);
+                }
+                continue;
+            }
+            let layer_hdr = overlay | (u32::from(tier) << 16);
             let target: &mut Vec<Vertex> = if p.additive {
                 additive_guard.get_or_insert_with(|| {
                     let mut guard = self.additive.lock().unwrap_or_else(|e| e.into_inner());
@@ -4999,6 +5079,7 @@ impl ParticleEngine {
         occluded: &mut dyn FnMut([f64; 3], [f64; 3]) -> bool,
         light_at: &dyn Fn([i32; 3]) -> u8,
         out: &mut Vec<Vertex>,
+        mut instanced: Option<(&mut Vec<ParticleInstance>, &mut Vec<ParticleInstance>)>,
     ) {
         let live_count = self.len();
         let has_gpu = self.polytone_gpu.iter().any(|store| store.len() > 0);
@@ -5052,6 +5133,7 @@ impl ParticleEngine {
                     &mut light_cache,
                     light_at,
                     out,
+                    instanced.as_mut(),
                     &mut additive_guard,
                     &mut additive_cleared,
                 );
@@ -5073,6 +5155,7 @@ impl ParticleEngine {
                         &mut light_cache,
                         light_at,
                         out,
+                        instanced.as_mut(),
                         &mut additive_guard,
                         &mut additive_cleared,
                     );

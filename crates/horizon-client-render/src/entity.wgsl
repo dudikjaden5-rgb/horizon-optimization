@@ -168,6 +168,34 @@ fn entity_vertex(position: vec3<f32>, uv: vec2<f32>,
     out.flat_data.x |= ((overlay >> 16u) & 0xffu) << 17u;
     return out;
 }
+@vertex fn vs_particle(
+    @builtin(vertex_index) vi: u32,
+    @location(0) center: vec3<f32>,
+    @location(1) uv0: u32,
+    @location(2) uv1: u32,
+    @location(3) color: vec4<f32>,
+    @location(4) size_light_tier: u32,
+) -> Out {
+    let right = globals.inverse_view[0].xyz;
+    let up = globals.inverse_view[1].xyz;
+    let sx = select(-1.0, 1.0, vi == 0u || vi == 1u);
+    let sy = select(-1.0, 1.0, vi == 1u || vi == 2u);
+    let size = unpack2x16float(size_light_tier).x;
+    let position = center + (right * sx + up * sy) * size;
+    let uv0_f = unpack2x16unorm(uv0);
+    let uv1_f = unpack2x16unorm(uv1);
+    let uv = vec2(
+        select(uv0_f.x, uv1_f.x, vi == 0u || vi == 1u),
+        select(uv0_f.y, uv1_f.y, vi == 0u || vi == 3u),
+    );
+    let block = (size_light_tier >> 16u) & 0xfu;
+    let sky = (size_light_tier >> 20u) & 0xfu;
+    let light = vec4(sky * 16u, block * 16u, 0u, 0u);
+    let tier = (size_light_tier >> 24u) & 0xffu;
+    var out = entity_vertex(position, uv, 0u, color, light, vec4(0.0));
+    out.flat_data.x |= tier << 17u;
+    return out;
+}
 // Retained bolt-local geometry, translated using the same f64 camera
 // subtraction as the former CPU path before adding each local f32 position.
 // The bolt offset is instance attribute 7: 6 is the entity vertex's glint UV.

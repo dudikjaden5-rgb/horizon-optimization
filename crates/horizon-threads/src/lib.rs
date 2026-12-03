@@ -112,7 +112,7 @@ pub fn par_chunks_mut_with<T: Send>(
         }
     };
     std::thread::scope(|scope| {
-        let helpers = worker_count().saturating_sub(1).clamp(1, count - 1);
+        let helpers = usable_cores().saturating_sub(1).clamp(1, count - 1);
         let threads: Vec<_> = (0..helpers)
             .filter_map(|_| {
                 horizon_guest_stack::builder()
@@ -186,8 +186,9 @@ pub fn default_workers() -> usize {
 
 /// The cores this process has for its pools: [`worker_count`]'s share, narrowed to
 /// the performance cores where the machine tells them apart (its efficiency cores
-/// don't carry a worker, see [`default_workers`]).
-pub(crate) fn usable_cores() -> usize {
+/// don't carry a worker, see [`default_workers`]), or physical cores on homogeneous
+/// SMT machines so worker pools do not oversubscribe physical cores.
+pub fn usable_cores() -> usize {
     usable_cores_for(worker_count(), performance_cores)
 }
 
@@ -207,10 +208,34 @@ fn workers_for(cores: usize, performance: impl FnOnce() -> Option<usize>) -> usi
         .max(1)
 }
 
+#[cfg(target_os = "linux")]
+fn physical_cores() -> Option<usize> {
+    use std::collections::HashSet;
+    let mut seen = HashSet::new();
+    let mut cpu_idx = 0;
+    loop {
+        let base = format!("/sys/devices/system/cpu/cpu{cpu_idx}/topology");
+        let list = std::fs::read_to_string(format!("{base}/core_cpus_list"))
+            .or_else(|_| std::fs::read_to_string(format!("{base}/thread_siblings_list")));
+        match list {
+            Ok(content) => {
+                let trimmed = content.trim();
+                if !trimmed.is_empty() {
+                    seen.insert(trimmed.to_string());
+                }
+                cpu_idx += 1;
+            }
+            Err(_) => break,
+        }
+    }
+    (!seen.is_empty()).then_some(seen.len())
+}
+
 /// The machine's performance cores:
 /// - on Apple silicon via `hw.perflevel0.physicalcpu`
 /// - on Linux by comparing max frequencies in `/sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq`
-///   (Intel Alder Lake, Raptor Lake, Meteor Lake, big.LITTLE ARM)
+///   (Intel Alder Lake, Raptor Lake, Meteor Lake, big.LITTLE ARM), falling back to physical core
+///   count from sysfs topology on homogeneous SMT CPUs
 #[cfg(target_vendor = "apple")]
 fn performance_cores() -> Option<usize> {
     let mut count: libc::c_int = 0;
@@ -248,21 +273,21 @@ fn performance_cores() -> Option<usize> {
         }
     }
 
-    if freqs.is_empty() {
-        return None;
-    }
-
-    // Check if there is frequency disparity indicating asymmetric cores (hybrid architecture)
-    let min_freq = *freqs.iter().min()?;
-    if min_freq < max_freq {
-        // Count performance cores (within 5% of max frequency)
-        let threshold = max_freq.saturating_sub(max_freq / 20);
-        let p_threads = freqs.iter().filter(|&&f| f >= threshold).count();
-        if p_threads > 0 && p_threads < freqs.len() {
-            return Some(p_threads);
+    if !freqs.is_empty() {
+        // Check if there is frequency disparity indicating asymmetric cores (hybrid architecture)
+        if let Some(&min_freq) = freqs.iter().min()
+            && min_freq < max_freq
+        {
+            // Count performance cores (within 5% of max frequency)
+            let threshold = max_freq.saturating_sub(max_freq / 20);
+            let p_threads = freqs.iter().filter(|&&f| f >= threshold).count();
+            if p_threads > 0 && p_threads < freqs.len() {
+                return Some(p_threads);
+            }
         }
     }
-    None
+
+    physical_cores()
 }
 
 #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]

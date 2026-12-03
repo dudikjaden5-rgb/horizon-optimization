@@ -1429,6 +1429,10 @@ pub struct Frame<'a> {
     /// Ordinary entity models posed on the GPU (`entity_skin`), drawn before `entities`'
     /// ordinary ones; only when `Renderer::skins_entities` said so.
     pub skin: Option<&'a entity_skin::SkinFrame>,
+    /// Compact 28-byte instanced camera-facing billboard particles (opaque).
+    pub opaque_particles: &'a [crate::render_geometry::ParticleInstance],
+    /// Compact 28-byte instanced camera-facing billboard particles (translucent).
+    pub translucent_particles: &'a [crate::render_geometry::ParticleInstance],
     pub weather: &'a [crate::weather::Vertex],
     pub weather_time: crate::weather::Time,
     /// Horizon Extras' dynamic lights, nearest first (`dynamic_light::select`); empty when off.
@@ -1910,6 +1914,7 @@ pub struct Renderer {
     world_views: world_views::Kept,
     world_view_side: u32,
     entity_pipeline: wgpu::RenderPipeline,
+    particle_pipeline: wgpu::RenderPipeline,
     static_entity_pipeline: wgpu::RenderPipeline,
     static_entity_group: wgpu::BindGroup,
     static_entity_transform: wgpu::Buffer,
@@ -1987,6 +1992,8 @@ pub struct Renderer {
     hand_globals: wgpu::Buffer,
     entity_buffer: wgpu::Buffer,
     entity_capacity: u64,
+    particle_buffer: wgpu::Buffer,
+    particle_capacity: u64,
     static_entity_sections: HashMap<[i32; 3], GpuStaticEntitySection>,
     static_entity_indices: wgpu::Buffer,
     static_entity_index_quads: u32,
@@ -4424,6 +4431,57 @@ impl Renderer {
             alpha_blend,
             false,
         );
+        let particle_instance_layout = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<crate::render_geometry::ParticleInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    offset: 0,
+                    shader_location: 0,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: 12,
+                    shader_location: 1,
+                    format: wgpu::VertexFormat::Uint32,
+                },
+                wgpu::VertexAttribute {
+                    offset: 16,
+                    shader_location: 2,
+                    format: wgpu::VertexFormat::Uint32,
+                },
+                wgpu::VertexAttribute {
+                    offset: 20,
+                    shader_location: 3,
+                    format: wgpu::VertexFormat::Unorm8x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 24,
+                    shader_location: 4,
+                    format: wgpu::VertexFormat::Uint32,
+                },
+            ],
+        })];
+        let particle_pipeline = entity_pipeline_factory(
+            &kept,
+            &entity_layout,
+            &cloud_layout,
+            &entity_shader,
+            &particle_instance_layout,
+            frame_format,
+            linear_light,
+        )(EntityPipelineOptions {
+            label: "Instanced particles",
+            cull_mode: None,
+            depth_write: true,
+            compare: wgpu::CompareFunction::GreaterEqual,
+            bias: entity_bias,
+            blend: alpha_blend,
+            clouds: false,
+            vertex: "vs_particle",
+            fragment: "fs_entity",
+            write_mask: wgpu::ColorWrites::ALL,
+        });
         // The hand as `entity_pipeline` draws it, in the overlays' format.
         let overlay_hand = (overlay_format != frame_format || linear_light).then(|| {
             entity_pipeline_factory(
@@ -4897,6 +4955,14 @@ impl Renderer {
             usage: entity_skin::EntitySkin::usage(entity_skin.is_some()),
             mapped_at_creation: false,
         });
+        let particle_capacity = 1 << 12;
+        let particle_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Particle instances"),
+            size: particle_capacity
+                * std::mem::size_of::<crate::render_geometry::ParticleInstance>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let static_entity_index_quads = 1 << 14;
         let static_entity_indices = Self::quad_indices(&device, static_entity_index_quads)
             .ok_or("the graphics device did not take the block entities' index buffer")?;
@@ -5273,6 +5339,7 @@ impl Renderer {
             world_views: views,
             world_view_side: max_side,
             entity_pipeline,
+            particle_pipeline,
             static_entity_pipeline,
             weather,
             crumbling_pipeline,
@@ -5334,6 +5401,8 @@ impl Renderer {
             hand_globals,
             entity_buffer,
             entity_capacity,
+            particle_buffer,
+            particle_capacity,
             static_entity_sections: HashMap::default(),
             static_entity_indices,
             static_entity_index_quads,
@@ -10122,36 +10191,45 @@ impl Renderer {
         // cutout ones (without the split, all of them go through one pipeline).
         let phase2_cutout = phase1_draws + phase2_opaque as u32;
         laps.lap("r_section_groups");
-        // LevelRenderer: nearby sections each frame, plus a rotating eighth
-        // (at least 15) of the visible list. Cached views avoid needless sorts.
+        // Nearby sections (within ~32-48 blocks) sort immediately when needed;
+        // distant sections share a per-frame sort budget, nearest sections first.
         self.translucent_draws.clear();
         let count = visible.len() + visible_lods.len();
-        let budget = (count / 8).max(15).min(count);
-        self.translucency_cursor %= count.max(1);
-        for (i, v) in visible.iter().enumerate().rev() {
+        let distant_budget = (count / 8).clamp(8, 24);
+        let mut distant_sorts = 0usize;
+        for v in visible.iter() {
             let s = self.sections.get_mut(v.slot);
             if let Some((index_page, index_start)) = s.sorted_indices {
                 let nearby = (v.key.0 - camera_section.0).abs() <= 2
                     && (v.key.1 - camera_section.1).abs() <= 2
                     && (v.key.2 - camera_section.2).abs() <= 2;
-                let scheduled = (i + count - self.translucency_cursor) % count < budget;
-                let origin = [
-                    v.key.0 * 16,
-                    self.layout.min_y() + v.key.1 * 16,
-                    v.key.2 * 16,
-                ];
-                if (!s.sort.is_sorted() || nearby || scheduled)
-                    && let Some(indices) =
+                if !s.sort.is_sorted() || nearby || distant_sorts < distant_budget {
+                    let origin = [
+                        v.key.0 * 16,
+                        self.layout.min_y() + v.key.1 * 16,
+                        v.key.2 * 16,
+                    ];
+                    let was_sorted = s.sort.is_sorted();
+                    if let Some(indices) =
                         s.sort
                             .update(camera.to_array(), origin, &mut self.translucent_sorter)
-                {
-                    self.uploads.buffer(
-                        &mut encoder,
-                        self.sorted_indices.buffer(index_page),
-                        index_start * 4,
-                        bytemuck::cast_slice(indices),
-                    );
+                    {
+                        self.uploads.buffer(
+                            &mut encoder,
+                            self.sorted_indices.buffer(index_page),
+                            index_start * 4,
+                            bytemuck::cast_slice(indices),
+                        );
+                        if !nearby && was_sorted {
+                            distant_sorts += 1;
+                        }
+                    }
                 }
+            }
+        }
+        for (i, v) in visible.iter().enumerate().rev() {
+            let s = self.sections.get(v.slot);
+            if let Some((index_page, index_start)) = s.sorted_indices {
                 let (page, first) = s.translucent_at;
                 self.translucent_draws.push((
                     v.distance,
@@ -10175,8 +10253,7 @@ impl Renderer {
             let tile = self.lods.get_mut(&v.key).expect("visible resident tile");
             let s = tile.drawn_mut();
             if let Some((index_page, index_start)) = s.sorted_indices {
-                let scheduled = (instance + count - self.translucency_cursor) % count < budget;
-                if (!s.sort.is_sorted() || scheduled)
+                if (!s.sort.is_sorted() || distant_sorts < distant_budget)
                     && let Some(indices) = s.sort.update_lod(
                         camera.to_array(),
                         v.key.origin(),
@@ -10189,6 +10266,7 @@ impl Renderer {
                         index_start * 4,
                         bytemuck::cast_slice(indices),
                     );
+                    distant_sorts += 1;
                 }
                 let (page, first) = s.translucent_at;
                 self.translucent_draws.push((
@@ -10230,7 +10308,6 @@ impl Renderer {
             self.draws.push(draw);
             self.draw_pages.push(pages);
         }
-        self.translucency_cursor += budget;
         let translucent_draws = self.draws.len() as u32 - solid_draws;
         let section_draws = self.draws.len();
         // The shadow camera's sections after the camera's: quads that can face the light (all of
@@ -10725,6 +10802,45 @@ impl Renderer {
                 &self.entity_buffer,
                 u64::from(posed) * std::mem::size_of::<Vertex>() as u64,
                 bytemuck::cast_slice(all_entities),
+            );
+        }
+        let opaque_particle_instances = frame.opaque_particles.len() as u32;
+        let translucent_particle_instances = frame.translucent_particles.len() as u32;
+        let total_particle_instances =
+            u64::from(opaque_particle_instances) + u64::from(translucent_particle_instances);
+        if total_particle_instances > self.particle_capacity {
+            let capacity = total_particle_instances.next_power_of_two();
+            let size =
+                capacity * std::mem::size_of::<crate::render_geometry::ParticleInstance>() as u64;
+            let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+            let made = frame_targets::buffer(&self.device, "Particle instances", size, usage);
+            let Some(buffer) = made else {
+                return self.abandon_frame(frame_targets::Abandoned::grown(
+                    encoder,
+                    copies,
+                    surface_frame,
+                    fg_frames,
+                    backstop,
+                ));
+            };
+            self.particle_capacity = capacity;
+            self.particle_buffer = buffer;
+        }
+        if opaque_particle_instances > 0 {
+            self.uploads.buffer(
+                &mut encoder,
+                &self.particle_buffer,
+                0,
+                bytemuck::cast_slice(frame.opaque_particles),
+            );
+        }
+        if translucent_particle_instances > 0 {
+            self.uploads.buffer(
+                &mut encoder,
+                &self.particle_buffer,
+                u64::from(opaque_particle_instances)
+                    * std::mem::size_of::<crate::render_geometry::ParticleInstance>() as u64,
+                bytemuck::cast_slice(frame.translucent_particles),
             );
         }
         if pack_entities {
@@ -12650,6 +12766,15 @@ impl Renderer {
                 pass.set_bind_group(0, &self.group, &[]);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             }
+            if opaque_particle_instances > 0 && !oit_on && entity_stage.is_none() {
+                pass.stage(self.own_timing.as_mut(), "opaque particles");
+                pass.set_pipeline(&self.particle_pipeline);
+                pass.set_bind_group(0, &self.entity_group, &[]);
+                pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
+                pass.draw_indexed(0..6, 0, 0..opaque_particle_instances);
+                pass.set_bind_group(0, &self.group, &[]);
+            }
             if entity_surface.is_some() && !prepared {
                 drop(pass);
                 pass = plain_pass(&mut encoder);
@@ -13131,6 +13256,20 @@ impl Renderer {
                     0..translucent_particle_quads * 6,
                     ((base_quads - translucent_item_quads - translucent_particle_quads) * 4) as i32,
                     0..1,
+                );
+                pass.set_bind_group(0, &self.group, &[]);
+            }
+            if translucent_particle_instances > 0 && !oit_on && entity_stage.is_none() {
+                pass.stage(self.own_timing.as_mut(), "translucent instanced particles");
+                pass.set_pipeline(&self.particle_pipeline);
+                pass.set_bind_group(0, &self.entity_group, &[]);
+                pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
+                pass.draw_indexed(
+                    0..6,
+                    0,
+                    opaque_particle_instances
+                        ..opaque_particle_instances + translucent_particle_instances,
                 );
                 pass.set_bind_group(0, &self.group, &[]);
             }

@@ -105,6 +105,7 @@ fn fixture() -> (Scratch, Assets, RenderAssets, MeshTables, Biomes) {
         better_grass: None,
         mod_animations: Default::default(),
         mod_pipelines: Default::default(),
+        static_block_entities: None,
         generation: 1,
     };
     let assets = Assets {
@@ -557,6 +558,7 @@ fn smooth_lighting_compact_ao_and_precomputed_cull_match_fallback_byte_for_byte(
         better_grass: None,
         mod_animations: Default::default(),
         mod_pipelines: Default::default(),
+        static_block_entities: None,
         generation: 1,
     };
     let assets = Assets {
@@ -924,6 +926,7 @@ fn models_mut_face_cull_direction_edit_refreshes_mesher_culling() {
         better_grass: None,
         mod_animations: Default::default(),
         mod_pipelines: Default::default(),
+        static_block_entities: None,
         generation: 1,
     };
     let assets = Assets {

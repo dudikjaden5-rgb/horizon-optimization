@@ -519,6 +519,105 @@ impl Game<'_> {
             self.sync_shulkers();
             self.push_shulker_local(shulker_pushes);
         }
+        self.sync_unbaked_block_entities();
+    }
+
+    fn sync_unbaked_block_entities(&mut self) {
+        let mut next = horizon_client::fast_hash::FxHashSet::default();
+        for (&pos, lid) in &self.be_anims.chests {
+            if lid.should_be_open || lid.openness > 0.0 || lid.o_openness > 0.0 {
+                next.insert(pos);
+                let state = self.world.block(pos[0], pos[1], pos[2]);
+                if let Some(state_info) = self.res.core.collision.registry().state(state) {
+                    let offset = match (
+                        state_info.properties.get("type").map(String::as_str),
+                        state_info.properties.get("facing").map(String::as_str),
+                    ) {
+                        (Some("left"), Some("north")) | (Some("right"), Some("south")) => {
+                            Some([1, 0, 0])
+                        }
+                        (Some("left"), Some("south")) | (Some("right"), Some("north")) => {
+                            Some([-1, 0, 0])
+                        }
+                        (Some("left"), Some("east")) | (Some("right"), Some("west")) => {
+                            Some([0, 0, 1])
+                        }
+                        (Some("left"), Some("west")) | (Some("right"), Some("east")) => {
+                            Some([0, 0, -1])
+                        }
+                        _ => None,
+                    };
+                    if let Some(d) = offset {
+                        next.insert([pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]]);
+                    }
+                }
+            }
+        }
+        for (&pos, s) in &self.be_anims.shulkers {
+            if s.status != ShulkerStatus::Closed || s.progress > 0.0 || s.progress_old > 0.0 {
+                next.insert(pos);
+            }
+        }
+        for (&pos, b) in &self.be_anims.bells {
+            if b.shaking {
+                next.insert(pos);
+            }
+        }
+        let game_time = self.world.game_time;
+        for (&pos, p) in &self.be_anims.pots {
+            if p.style.is_some() && p.progress(game_time, 0.0) <= 1.0 {
+                next.insert(pos);
+            }
+        }
+        for chunk in self.world.chunks.values() {
+            let Some(saved) = chunk.saved.as_deref() else {
+                continue;
+            };
+            for t in &saved.block_entities {
+                if let Some(Tag::Compound(sherds)) = t.get("sherds")
+                    && !sherds.is_empty()
+                    && let [Some(x), Some(y), Some(z)] =
+                        [t.get("x"), t.get("y"), t.get("z")].map(number)
+                {
+                    next.insert([x as i32, y as i32, z as i32]);
+                }
+            }
+        }
+        let unchanged = match &self.streaming.unbaked_block_entities {
+            None => next.is_empty(),
+            Some(prev) => prev.len() == next.len() && next.iter().all(|p| prev.contains(p)),
+        };
+        if unchanged {
+            return;
+        }
+        let min_y = self.world.layout().min_y();
+        let mark_section = |dirty: &mut horizon_client::world::DirtySections, pos: [i32; 3]| {
+            let sx = pos[0].div_euclid(16);
+            let sy = (pos[1] - min_y).div_euclid(16);
+            let sz = pos[2].div_euclid(16);
+            dirty.insert((sx, sy, sz));
+        };
+        if let Some(prev) = &self.streaming.unbaked_block_entities {
+            for &pos in prev.iter() {
+                if !next.contains(&pos) {
+                    mark_section(&mut self.world.dirty_sections, pos);
+                }
+            }
+            for &pos in &next {
+                if !prev.contains(&pos) {
+                    mark_section(&mut self.world.dirty_sections, pos);
+                }
+            }
+        } else {
+            for &pos in &next {
+                mark_section(&mut self.world.dirty_sections, pos);
+            }
+        }
+        self.streaming.unbaked_block_entities = if next.is_empty() {
+            None
+        } else {
+            Some(std::sync::Arc::new(next))
+        };
     }
     /// `ConduitBlockEntity.serverTick` of every conduit in the chunks that
     /// tick blocks, with or without a renderer. The conduits are looked for

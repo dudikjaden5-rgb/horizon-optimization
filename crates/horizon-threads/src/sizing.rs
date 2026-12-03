@@ -55,11 +55,7 @@ static BATTERY: OnceLock<bool> = OnceLock::new();
 
 /// [`sizing`] with this process's cores and `battery` as the caller knows it.
 pub fn for_pool_with(battery: bool, pool: Pool) -> usize {
-    let cores = match pool {
-        Pool::Jobs => crate::usable_cores(),
-        _ => crate::worker_count(),
-    };
-    sizing(battery, cores, pool)
+    sizing(battery, crate::usable_cores(), pool)
 }
 
 /// [`for_pool_with`] under this process's Battery Mode ([`battery`]).

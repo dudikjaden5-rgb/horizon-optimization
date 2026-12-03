@@ -324,6 +324,8 @@ fn frame<'a>(
         entity_spans: Default::default(),
         skin: Default::default(),
         weather: Default::default(),
+        opaque_particles: &[],
+        translucent_particles: &[],
         weather_time: crate::weather::Time::new(0, 0.0),
         dynamic_lights: Default::default(),
         colored_lights: Default::default(),

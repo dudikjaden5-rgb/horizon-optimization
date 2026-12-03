@@ -1158,6 +1158,12 @@ struct Game<'a> {
     skin_frame: std::cell::RefCell<horizon_client::gfx::entity_skin::SkinFrame>,
     /// The glowing entities' silhouettes this frame (game/entities/glowing.rs).
     glowing_vertices: std::cell::RefCell<Vec<Vertex>>,
+    opaque_particle_instances: std::cell::RefCell<
+        Vec<horizon_client_render::render_geometry::ParticleInstance>,
+    >,
+    translucent_particle_instances: std::cell::RefCell<
+        Vec<horizon_client_render::render_geometry::ParticleInstance>,
+    >,
     /// Client mods' sounds (`play_local_sound`): those waiting for the next audio update
     /// (`tick_sound_engine`), the stops and fades asked of them, and their handles.
     mod_sounds: native_local_sounds::ModSounds,
@@ -6219,7 +6225,64 @@ impl Game<'_> {
         self.mark_stage(out.len(), "PARTICLES");
         let world = &self.world;
         let particle_mode = self.settings.horizon.particle_culling;
-        if particle_mode == horizon_client::graphics::ParticleCullingMode::Off {
+        let use_instanced_particles = self.pack_ids.is_none()
+            && !self.renderer.as_ref().is_some_and(|r| r.improved_transparency);
+        let opaque_particle_start = self.opaque_particle_instances.borrow().len();
+        let translucent_particle_start = self.translucent_particle_instances.borrow().len();
+        if use_instanced_particles {
+            let culling_enabled =
+                particle_mode != horizon_client::graphics::ParticleCullingMode::Off;
+            let frustum = self.view_frustum;
+            let pixel_focal_length = if culling_enabled {
+                self.renderer.as_ref().map_or(0.0, |renderer| {
+                    let tangent = (f64::from(fov_degrees).to_radians() * 0.5).tan();
+                    if tangent.is_finite() && tangent > 0.0 {
+                        (f64::from(renderer.config.height.max(1)) / (2.0 * tangent)) as f32
+                    } else {
+                        0.0
+                    }
+                })
+            } else {
+                0.0
+            };
+            {
+                let mut opaque_inst = self.opaque_particle_instances.borrow_mut();
+                let mut translucent_inst = self.translucent_particle_instances.borrow_mut();
+                if culling_enabled {
+                    let mut particle_culling = self.particle_occlusion_context(camera);
+                    self.particles.render_culled_instanced(
+                        camera,
+                        self.particle_rotation(),
+                        alpha as f32,
+                        pixel_focal_length,
+                        true,
+                        frustum.as_ref(),
+                        &mut |min, max| particle_culling.hidden(min, max),
+                        &|b| world.light(b[0], b[1], b[2]),
+                        out,
+                        &mut opaque_inst,
+                        &mut translucent_inst,
+                    );
+                } else {
+                    self.particles.render_culled_instanced(
+                        camera,
+                        self.particle_rotation(),
+                        alpha as f32,
+                        0.0,
+                        false,
+                        None,
+                        &mut |_, _| false,
+                        &|b| world.light(b[0], b[1], b[2]),
+                        out,
+                        &mut opaque_inst,
+                        &mut translucent_inst,
+                    );
+                }
+            }
+            if culling_enabled {
+                self.finish_async_particle_culling();
+            }
+        } else if particle_mode == horizon_client::graphics::ParticleCullingMode::Off {
             self.particles.render(
                 camera,
                 self.particle_rotation(),
@@ -6281,6 +6344,12 @@ impl Game<'_> {
             self.entity_spans.borrow_mut().truncate(spans);
             self.entity_motion.borrow_mut().truncate(motion);
             self.glowing_vertices.borrow_mut().truncate(glowing);
+            self.opaque_particle_instances
+                .borrow_mut()
+                .truncate(opaque_particle_start);
+            self.translucent_particle_instances
+                .borrow_mut()
+                .truncate(translucent_particle_start);
             return;
         }
         self.mark_motion(out.len(), 0);
@@ -6738,6 +6807,8 @@ impl Game<'_> {
         self.entity_vertices.clear();
         self.see_through_vertices.clear();
         self.glowing_vertices.get_mut().clear();
+        self.opaque_particle_instances.get_mut().clear();
+        self.translucent_particle_instances.get_mut().clear();
         self.shadow_only_vertices.get_mut().clear();
         self.clear_entity_marks();
         self.skin_models
@@ -8917,6 +8988,8 @@ impl Game<'_> {
         let mut static_block_entity_stats = StaticCacheFrameStats::default();
         self.see_through_vertices.clear();
         self.glowing_vertices.get_mut().clear();
+        self.opaque_particle_instances.get_mut().clear();
+        self.translucent_particle_instances.get_mut().clear();
         self.shadow_only_vertices.get_mut().clear();
         pr.lap("pr_entity_setup");
         // The pack is chosen before entity geometry, so a pack that starts this frame
@@ -9060,9 +9133,13 @@ impl Game<'_> {
         let entity_motion = std::mem::take(self.entity_motion.get_mut());
         let entity_motion_posed = std::mem::take(self.entity_motion_posed.get_mut());
         let glowing = std::mem::take(self.glowing_vertices.get_mut());
+        let opaque_particles = std::mem::take(self.opaque_particle_instances.get_mut());
+        let translucent_particles = std::mem::take(self.translucent_particle_instances.get_mut());
         let shadow_only = std::mem::take(self.shadow_only_vertices.get_mut());
         let skin = std::mem::take(self.skin_frame.get_mut());
         let frame = Frame {
+            opaque_particles: &opaque_particles,
+            translucent_particles: &translucent_particles,
             weather: &weather,
             weather_time: horizon_client::weather::Time::new(self.world.game_time, alpha as f32),
             nether_lighting: self.nether_lighting(),
@@ -9254,6 +9331,8 @@ impl Game<'_> {
         *self.entity_motion.get_mut() = entity_motion;
         *self.entity_motion_posed.get_mut() = entity_motion_posed;
         *self.glowing_vertices.get_mut() = glowing;
+        *self.opaque_particle_instances.get_mut() = opaque_particles;
+        *self.translucent_particle_instances.get_mut() = translucent_particles;
         *self.shadow_only_vertices.get_mut() = shadow_only;
         let mut skin = skin;
         // The renderer took the new models when its store grew by them; otherwise they stay
@@ -11233,6 +11312,8 @@ impl<'a> Game<'a> {
             skin_models: Default::default(),
             skin_frame: Default::default(),
             glowing_vertices: Default::default(),
+            opaque_particle_instances: Default::default(),
+            translucent_particle_instances: Default::default(),
             mod_sounds: Default::default(),
             mod_clear_particles: Default::default(),
             pack_ids: None,

@@ -415,10 +415,20 @@ impl Game<'_> {
                 // time, more with a backlog, at most 2 ms; at least one goes): a burst
                 // of finished meshes spreads over frames, nearest first.
                 let auto = (!budgeted).then(|| self.upload_pace.budget(pending.len(), arriving));
+                let auto_cap = (!budgeted)
+                    .then(|| {
+                        self.upload_pace.max_uploads(
+                            pending.len(),
+                            arriving,
+                            horizon_threads::usable_cores(),
+                        )
+                    })
+                    .flatten();
                 let started = Instant::now();
                 let upload_span = horizon_client::spans::guard("upload_queue");
                 while !pending.is_empty() {
                     if (limit > 0 && count >= limit)
+                        || auto_cap.is_some_and(|cap| count >= cap)
                         || auto.is_some_and(|time| count > 0 && started.elapsed() >= time)
                     {
                         break;

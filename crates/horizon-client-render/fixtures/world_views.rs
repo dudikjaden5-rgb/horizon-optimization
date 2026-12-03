@@ -915,6 +915,8 @@ fn main() {
 fn fixture_frame(hud: &HudBatch) -> Frame<'_> {
     Frame {
         weather: &[],
+        opaque_particles: &[],
+        translucent_particles: &[],
         weather_time: client::weather::Time::new(0, 0.0),
         camera: glam::DVec3::new(8.0, 104.0, 0.5),
         yaw: 0.0,

@@ -9,7 +9,7 @@ pub(super) const PARALLEL_MIN: usize = 2048;
 /// Threads for ticking particles: half the machine's workers, at most four (the chunk workers and
 /// the render thread need cores too); `HORIZON_WORKER_THREADS` caps them as it does every pool.
 pub(super) fn parallel_threads() -> usize {
-    (horizon_threads::worker_count() / 2).clamp(1, 4)
+    (horizon_threads::usable_cores() / 2).clamp(1, 4)
 }
 pub(super) fn sprite_from_age_in(set_sprites: &[Vec<u32>], p: &mut Particle) {
     if p.removed {
@@ -133,7 +133,9 @@ impl ParticleEngine {
         }
         let sets = &self.set_sprites;
         let per = particles.len().div_ceil(self.parallel_threads);
-        let mut handled = vec![Simple::No; particles.len()];
+        let mut handled = std::mem::take(&mut self.simple_handled_scratch);
+        handled.clear();
+        handled.resize(particles.len(), Simple::No);
         std::thread::scope(|scope| {
             let run = |part: &mut [Particle], done: &mut [Simple], level: &ParticleLevel| {
                 for (p, done) in part.iter_mut().zip(done) {
@@ -151,11 +153,12 @@ impl ParticleEngine {
                 run(part, done, level);
             }
         });
-        for (p, done) in particles.iter_mut().zip(handled) {
+        for (p, &done) in particles.iter_mut().zip(&handled) {
             match done {
                 Simple::No => self.tick_particle(p, level),
                 simple => self.finish_simple(p, simple),
             }
         }
+        self.simple_handled_scratch = handled;
     }
 }

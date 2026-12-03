@@ -133,6 +133,7 @@ impl ParticleEngine {
             &mut |_, _| false,
             light_at,
             out,
+            None,
         );
     }
 }

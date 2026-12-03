@@ -35,6 +35,23 @@ pub struct SortState {
     last: Option<([i32; 3], [i32; 3])>,
 }
 
+const NEAR_HYSTERESIS_DIST_SQ: f64 = 32.0 * 32.0;
+const FAR_HYSTERESIS_DIST_SQ: f64 = 48.0 * 48.0;
+
+fn section_dist_sq(camera: [f64; 3], origin: [i32; 3], half_extent: f64) -> f64 {
+    let dx = camera[0] - (f64::from(origin[0]) + half_extent);
+    let dy = camera[1] - (f64::from(origin[1]) + half_extent);
+    let dz = camera[2] - (f64::from(origin[2]) + half_extent);
+    dx * dx + dy * dy + dz * dz
+}
+
+fn max_block_delta(a: [i32; 3], b: [i32; 3]) -> i32 {
+    (a[0] - b[0])
+        .abs()
+        .max((a[1] - b[1]).abs())
+        .max((a[2] - b[2]).abs())
+}
+
 impl SortState {
     pub fn new(centers: Vec<[f32; 3]>) -> Self {
         Self {
@@ -61,8 +78,14 @@ impl SortState {
         sorter: &'a mut Sorter,
     ) -> Option<&'a [u32]> {
         let block = camera.map(|v| v.floor() as i32);
-        if self.last.is_some_and(|(last, _)| last == block) {
-            return None;
+        if let Some((last, _)) = self.last {
+            if last == block {
+                return None;
+            }
+            let dist_sq = section_dist_sq(camera, origin, 32.0);
+            if dist_sq > FAR_HYSTERESIS_DIST_SQ && max_block_delta(block, last) < 8 {
+                return None;
+            }
         }
         self.last = Some((block, [0; 3]));
         Some(sorter.sort(
@@ -73,7 +96,8 @@ impl SortState {
 
     /// TranslucencyPointOfView and ResortTransparencyTask: diagonal views keep
     /// their ordering until the point of view changes; aligned views also
-    /// resort on crossing a block boundary. Sub-block movement needs no upload.
+    /// resort on crossing a block boundary. Sub-block movement needs no upload,
+    /// and distant sections (past 32/48 blocks) apply 4/8-block camera hysteresis.
     pub fn update<'a>(
         &mut self,
         camera: [f64; 3],
@@ -84,9 +108,21 @@ impl SortState {
         let pov = std::array::from_fn(|i| ((block[i] >> 4) - (origin[i] >> 4)).clamp(-1, 1));
         if let Some((last_block, last_pov)) = self.last
             && last_pov == pov
-            && (last_block == block || !pov.contains(&0))
         {
-            return None;
+            if last_block == block || !pov.contains(&0) {
+                return None;
+            }
+            let dist_sq = section_dist_sq(camera, origin, 8.0);
+            let hysteresis = if dist_sq > FAR_HYSTERESIS_DIST_SQ {
+                8
+            } else if dist_sq > NEAR_HYSTERESIS_DIST_SQ {
+                4
+            } else {
+                0
+            };
+            if hysteresis > 0 && max_block_delta(block, last_block) < hysteresis {
+                return None;
+            }
         }
         self.last = Some((block, pov));
         Some(sorter.sort(
@@ -163,5 +199,22 @@ mod tests {
                 .unwrap()[0],
             0
         );
+    }
+
+    #[test]
+    fn distance_hysteresis_skips_small_camera_moves_past_32_and_48_blocks() {
+        let mut state = SortState::new(vec![[0.5, 0.5, 0.5], [1.5, 0.5, 0.5]]);
+        let mut sorter = Sorter::default();
+        // Initial sort at 40 blocks away (aligned on y=0, z=0 -> pov contains 0).
+        assert!(state.update([48.5, 8.5, 8.5], [0, 0, 0], &mut sorter).is_some());
+        // 2-block move (< 4 hysteresis) at ~40 blocks away should be skipped.
+        assert!(state.update([50.5, 8.5, 8.5], [0, 0, 0], &mut sorter).is_none());
+        // 4-block move (>= 4 hysteresis) at ~40 blocks away should resort.
+        assert!(state.update([52.5, 8.5, 8.5], [0, 0, 0], &mut sorter).is_some());
+        // Past 48 blocks: 6-block move (< 8 hysteresis) should be skipped.
+        assert!(state.update([80.5, 8.5, 8.5], [0, 0, 0], &mut sorter).is_some());
+        assert!(state.update([86.5, 8.5, 8.5], [0, 0, 0], &mut sorter).is_none());
+        // 8-block move (>= 8 hysteresis) past 48 blocks should resort.
+        assert!(state.update([88.5, 8.5, 8.5], [0, 0, 0], &mut sorter).is_some());
     }
 }

@@ -46,7 +46,13 @@ pub(super) fn mesh_section(
         visibility,
     };
     scratch.better_grass_mode = settings.better_grass_mode;
-    let mut mesh = mesher.mesh_reusing(&borrow(region), sy, recycled, scratch);
+    let mut mesh = mesher.mesh_reusing_with_unbaked(
+        &borrow(region),
+        sy,
+        recycled,
+        scratch,
+        settings.unbaked_block_entities.as_deref(),
+    );
     if settings.shader_pack {
         mesh.apply_block_layers(&settings.block_layers, &context.tables);
     }
@@ -73,6 +79,7 @@ impl Streaming {
             translucent_layers: self.translucent_layers.clone(),
             block_layers: self.block_layers.clone(),
             leaf_culling: self.leaf_culling,
+            unbaked_block_entities: self.unbaked_block_entities.clone(),
         }
     }
 }

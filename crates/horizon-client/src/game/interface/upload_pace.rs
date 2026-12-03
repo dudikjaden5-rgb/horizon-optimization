@@ -54,6 +54,25 @@ impl UploadPace {
             .saturating_mul(scale)
             .clamp(AUTO_UPLOAD_MIN, AUTO_UPLOAD_TIME)
     }
+
+    /// Frame-time-aware mesh upload count cap on `<= 4`-core CPUs so a burst of
+    /// small section uploads cannot trigger a driver/staging hitch and spike 1% lows.
+    pub fn max_uploads(&self, backlog: usize, arriving: bool, cores: usize) -> Option<usize> {
+        if cores > 4 {
+            return None;
+        }
+        if arriving {
+            return Some(24);
+        }
+        let base = match self.frame {
+            None => 8,
+            Some(f) if f <= Duration::from_millis(8) => 4,
+            Some(f) if f <= Duration::from_millis(16) => 6,
+            Some(_) => 8,
+        };
+        let extra = (backlog / BACKLOG_STEP).min(4) * 2;
+        Some((base + extra).min(16))
+    }
 }
 
 #[cfg(test)]
@@ -103,5 +122,16 @@ mod tests {
         pace.frame(Duration::from_millis(40));
         // (15 x 1 ms + 40 ms) / 16 = 3.4375 ms: a quarter is 0.86 ms, not 10.
         assert_eq!(pace.budget(0, false), Duration::from_nanos(859_375));
+    }
+
+    #[test]
+    fn max_uploads_caps_low_core_cpus() {
+        let fast = paced(4_000);
+        assert_eq!(fast.max_uploads(0, false, 8), None);
+        assert_eq!(fast.max_uploads(0, false, 4), Some(4));
+        assert_eq!(fast.max_uploads(BACKLOG_STEP * 2, false, 4), Some(8));
+        assert_eq!(fast.max_uploads(0, true, 4), Some(24));
+        let normal = paced(12_000);
+        assert_eq!(normal.max_uploads(0, false, 4), Some(6));
     }
 }
