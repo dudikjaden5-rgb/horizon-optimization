@@ -508,6 +508,9 @@ fn mul_div_255(g: u32, ch: u32) -> u32 {
 // `packed::packed_vertex`: corner `corner` of the record whose words are lo (0 to 2) and
 // hi (3 to 5).
 fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
+    let greedy = (hi.z & (1u << 30u)) != 0u;
+    let size_u = select(1u, ((hi.x >> 28u) & 15u) + 1u, greedy);
+    let size_w = select(1u, ((hi.y >> 24u) & 15u) + 1u, greedy);
     let orient = (hi.z >> 12u) & 0x3ffffu;
     let block = vec3(orient & 15u, (orient >> 4u) & 15u, (orient >> 8u) & 15u);
     let axis = (orient >> 12u) & 3u;
@@ -517,23 +520,28 @@ fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
     let step = (start + select(corner, 4u - corner, dir == 1u)) & 3u;
     let dw = step >> 1u;
     let du = (step ^ dw) & 1u;
+    let su = du * size_u;
+    let sw = dw * size_w;
     // No dynamic component stores: FXC (DirectX 12) rejects them (X3500). Scalar selects only:
     // a vector select becomes GLSL's mix(uvec3, uvec3, bvec3), which old AMD OpenGL drivers
     // (Radeon HD 7400M, driver 15.301) resolve to the float overload and reject.
-    // axis 0 -> (side, du, dw), axis 1 -> (dw, side, du), axis 2 -> (du, dw, side).
+    // axis 0 -> (side, su, sw), axis 1 -> (sw, side, su), axis 2 -> (su, sw, side).
     let a0 = axis == 0u;
     let a1 = axis == 1u;
     let offset = vec3(
-        select(select(du, dw, a1), side, a0),
-        select(select(dw, side, a1), du, a0),
-        select(select(side, du, a1), dw, a0),
+        select(select(su, sw, a1), side, a0),
+        select(select(sw, side, a1), su, a0),
+        select(select(side, su, a1), sw, a0),
     );
     let pos = block + offset;
     let sel = lo.z >> 24u;
     let us = (sel >> (2u * corner)) & 1u;
     let vs = (sel >> (2u * corner + 1u)) & 1u;
-    let u = (lo.z >> (6u * us)) & 63u;
-    let v = (lo.z >> (12u + 6u * vs)) & 63u;
+    let uv_swap = greedy && (hi.y & (1u << 28u)) != 0u;
+    let u_scale = select(size_u, size_w, uv_swap);
+    let v_scale = select(size_w, size_u, uv_swap);
+    let u = ((lo.z >> (6u * us)) & 63u) * select(1u, u_scale, us == 1u);
+    let v = ((lo.z >> (12u + 6u * vs)) & 63u) * select(1u, v_scale, vs == 1u);
     var light = hi.z;
     if corner == 0u {
         light = hi.x >> 16u;
@@ -548,20 +556,24 @@ fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
     let t = lo.x;
     // Corners 1 to 3's own alpha (`packed::ALPHA_STEP` times the code; 0: word 0's).
     var code = 0u;
-    if corner == 1u {
-        code = (hi.x >> 28u) & 7u;
-    } else if corner == 2u {
-        code = (hi.y >> 24u) & 7u;
-    } else if corner == 3u {
-        code = (hi.y >> 27u) & 7u;
+    if !greedy {
+        if corner == 1u {
+            code = (hi.x >> 28u) & 7u;
+        } else if corner == 2u {
+            code = (hi.y >> 24u) & 7u;
+        } else if corner == 3u {
+            code = (hi.y >> 27u) & 7u;
+        }
     }
     let alpha = select((code * 51u) << 24u, t & 0xff000000u, code == 0u);
     let color = mul_div_255(g, (t >> 16u) & 255u)
         | (mul_div_255(g, (t >> 8u) & 255u) << 8u)
         | (mul_div_255(g, t & 255u) << 16u)
         | alpha;
+    let packed_uv = select((u << 10u) | (v << 26u), u | (v << 16u), greedy);
+    let packed_layer_light = (hi.x & 0xffffu) | (packed_light << 16u) | select(0u, 1u << 16u, greedy);
     return ArenaCorner(bitcast<vec3<u32>>(vec3<f32>(pos)),
-        vec3((u << 10u) | (v << 26u), (hi.x & 0xffffu) | (packed_light << 16u), color));
+        vec3(packed_uv, packed_layer_light, color));
 }
 // `lod::packed::Face::vertices`: corner `corner` of the far record whose words are lo (0 to
 // 2) and hi (3 to 5). A far quad is a rectangle in an axis-aligned plane with one colour,
@@ -651,8 +663,15 @@ struct CornerInputs {
     light: vec2<u32>,
 }
 fn corner_inputs(c: ArenaCorner) -> CornerInputs {
-    return CornerInputs(bitcast<vec3<f32>>(c.p), vec2(c.r.x & 0xffffu, c.r.x >> 16u),
-        corner_layer(c), unorm8x4(c.r.z), vec2((c.r.y >> 16u) & 0xffu, c.r.y >> 24u));
+    let greedy_uv = (c.r.y & (1u << 16u)) != 0u;
+    let uv = select(
+        vec2(c.r.x & 0xffffu, c.r.x >> 16u),
+        vec2((c.r.x & 0xffffu) << 10u, (c.r.x >> 16u) << 10u),
+        greedy_uv,
+    );
+    let light_bits = c.r.y & ~(1u << 16u);
+    return CornerInputs(bitcast<vec3<f32>>(c.p), uv, corner_layer(c), unorm8x4(c.r.z),
+        vec2((light_bits >> 16u) & 0xffu, light_bits >> 24u));
 }
 fn corner_vertex(c: ArenaCorner, origin: vec4<f32>) -> TerrainOut {
     let i = corner_inputs(c);

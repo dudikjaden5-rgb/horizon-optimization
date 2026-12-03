@@ -165,8 +165,13 @@ impl Game<'_> {
         // cutoutLeaves, Opaque Ice and the leaf-culling mode:
         // LevelExtractor.allChanged when they change.
         let leaf_culling = self.effective_leaf_culling();
+        let greedy_meshing = self
+            .settings
+            .horizon
+            .greedy_meshing_effective(self.settings.smooth_lighting, self.settings.biome_blend);
         let (s, st) = (&self.settings, &self.streaming);
         let reload = render_distance_changed
+            || greedy_meshing != horizon_client_render::mesher::greedy_meshing()
             || (
                 s.biome_blend,
                 s.smooth_lighting,
@@ -188,6 +193,7 @@ impl Game<'_> {
         self.streaming.better_grass_mode = self.settings.better_grass_mode();
         self.streaming.opaque_ice = self.settings.horizon.opaque_ice;
         self.streaming.leaf_culling = leaf_culling;
+        horizon_client_render::mesher::set_greedy_meshing(greedy_meshing);
         if reload {
             self.all_sections_changed();
         }

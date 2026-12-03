@@ -48,6 +48,18 @@ pub use mod_tint::{
 pub(crate) use sides::sort_tinted;
 pub use sides::{Part, Sides, group_parts};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static GREEDY_MESHING: AtomicBool = AtomicBool::new(false);
+
+/// Enables or disables opt-in near-terrain coplanar greedy meshing for future section meshes.
+pub fn set_greedy_meshing(on: bool) {
+    GREEDY_MESHING.store(on, Ordering::Relaxed);
+}
+
+pub fn greedy_meshing() -> bool {
+    GREEDY_MESHING.load(Ordering::Relaxed)
+}
 
 /// `Vertex::normal` of a baked-colour quad of an `entitySolid` model: the render type culls
 /// back faces, which the entity pipelines here do not, so `entity.wgsl` discards them.
@@ -604,6 +616,9 @@ pub struct SectionMesh {
     /// The tint of each solid quad as the mesher multiplied it (`packed::UNKNOWN_TINT` where
     /// it does not say), for `packed`; dropped once that is made.
     pub(crate) solid_tints: Vec<u32>,
+    /// Per-quad `[size_u, size_w]` dimensions for greedy-merged solid quads; empty when no
+    /// quads were merged, and dropped once `sort_solid` finishes.
+    pub(crate) solid_greedy: Vec<[u8; 2]>,
     /// VisGraph: bit `a * 6 + b` is set when faces `a` and `b` (Direction
     /// order) are connected through non-opaque blocks.
     pub visibility: u64,
@@ -637,6 +652,7 @@ impl Default for SectionMesh {
             meshlets: Vec::new(),
             packed_far: false,
             solid_tints: Vec::new(),
+            solid_greedy: Vec::new(),
             visibility: ALL_VISIBLE,
             block_entities: Vec::new(),
             lights: Vec::new(),
@@ -680,6 +696,7 @@ impl SectionMesh {
         self.meshlets.clear();
         self.packed_far = false;
         self.solid_tints.clear();
+        self.solid_greedy.clear();
         self.block_entities.clear();
         self.lights.clear();
         self.sprite_layers.clear();
@@ -707,20 +724,27 @@ impl SectionMesh {
     /// Then lays them out compactly (`packed`) while the renderer reads that.
     pub fn sort_solid(&mut self) {
         let quads = self.solid.len() / 4;
-        if !self.solid_tints.is_empty() {
+        if !self.solid_tints.is_empty() || !self.solid_greedy.is_empty() {
             self.solid_tints.resize(quads, packed::UNKNOWN_TINT);
         }
-        self.sides = sides::sort_sourced(
+        self.sides = sides::sort_sourced_with_greedy(
             &mut self.solid,
             &mut self.solid_tints,
             &mut self.solid_sources,
             &mut self.solid_looks,
+            &mut self.solid_greedy,
         );
         self.packed.clear();
         self.packed_far = false;
         if packed::packing() && quads > 0 && self.solid_tints.len() == quads {
-            packed::layout_into(&self.solid, &self.solid_tints, &mut self.packed);
+            packed::layout_into_with_greedy(
+                &self.solid,
+                &self.solid_tints,
+                &self.solid_greedy,
+                &mut self.packed,
+            );
         }
+        self.solid_greedy.clear();
         self.solid_tints.clear();
         self.meshlets.clear();
         let solid_bounds = if meshlet::packing_meshlets() && quads > 0 {
@@ -770,6 +794,299 @@ impl SectionMesh {
         self.packed.clear();
         self.meshlets.clear();
         self.packed_far = false;
+    }
+
+    /// Merges coplanar, identical, unit-grid opaque cube faces into greedy rectangles
+    /// (up to 16x16) when smooth lighting and biome blend are off.
+    pub fn greedy_merge_solid(&mut self) {
+        let quads_len = self.solid.len() / 4;
+        if quads_len <= 1 {
+            return;
+        }
+        let has_tints = self.solid_tints.len() == quads_len;
+        let has_sources = !self.solid_sources.is_empty();
+        if has_sources {
+            self.solid_sources.resize(quads_len, TerrainSource::default());
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        struct MergeKey {
+            layer: u16,
+            light: u16,
+            color: u32,
+            tint: u32,
+            uv_key: u8,
+        }
+
+        // Group eligible 1x1 unit-grid opaque faces by (dir6 * 17 + plane) in 0..102.
+        let mut entries: Vec<(u8, u32, u8, u8, MergeKey)> = Vec::new();
+        let quads = self.solid.as_chunks::<4>().0;
+        for (idx, q) in quads.iter().enumerate() {
+            let layer = q[0].layer;
+            if (layer & OPAQUE_LAYER) == 0 {
+                continue;
+            }
+            let light = q[0].light;
+            let color = q[0].color;
+            if q[1].layer != layer
+                || q[2].layer != layer
+                || q[3].layer != layer
+                || q[1].light != light
+                || q[2].light != light
+                || q[3].light != light
+                || q[1].color != color
+                || q[2].color != color
+                || q[3].color != color
+            {
+                continue;
+            }
+            let mut p = [[0u32; 3]; 4];
+            let mut ok = true;
+            for (dst, v) in p.iter_mut().zip(q) {
+                for (c, &x) in dst.iter_mut().zip(&v.pos) {
+                    if !(0.0..=16.0).contains(&x) {
+                        ok = false;
+                        break;
+                    }
+                    let n = x as u32;
+                    if x.to_bits() != (n as f32).to_bits() {
+                        ok = false;
+                        break;
+                    }
+                    *c = n;
+                }
+                if !ok {
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let axis = if p[1][0] == p[0][0] && p[2][0] == p[0][0] && p[3][0] == p[0][0] {
+                0usize
+            } else if p[1][1] == p[0][1] && p[2][1] == p[0][1] && p[3][1] == p[0][1] {
+                1usize
+            } else if p[1][2] == p[0][2] && p[2][2] == p[0][2] && p[3][2] == p[0][2] {
+                2usize
+            } else {
+                continue;
+            };
+            let (u_axis, w_axis) = ((axis + 1) % 3, (axis + 2) % 3);
+            let lo_u = p[0][u_axis].min(p[1][u_axis]).min(p[2][u_axis]).min(p[3][u_axis]);
+            let lo_w = p[0][w_axis].min(p[1][w_axis]).min(p[2][w_axis]).min(p[3][w_axis]);
+            if lo_u > 15 || lo_w > 15 {
+                continue;
+            }
+            let mut steps = [0u32; 4];
+            let mut uv_00 = None;
+            let mut uv_10 = None;
+            let mut uv_01 = None;
+            let mut uv_11 = None;
+            for (c, step) in steps.iter_mut().enumerate() {
+                let du = p[c][u_axis] - lo_u;
+                let dw = p[c][w_axis] - lo_w;
+                if (du | dw) > 1 {
+                    ok = false;
+                    break;
+                }
+                *step = (dw << 1) | (du ^ dw);
+                let u_val = q[c].uv[0];
+                let v_val = q[c].uv[1];
+                if (u_val != 0 && u_val != 32768) || (v_val != 0 && v_val != 32768) {
+                    ok = false;
+                    break;
+                }
+                let slot = match (du, dw) {
+                    (0, 0) => &mut uv_00,
+                    (1, 0) => &mut uv_10,
+                    (0, 1) => &mut uv_01,
+                    _ => &mut uv_11,
+                };
+                if slot.replace([u_val, v_val]).is_some() {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let (Some(c00), Some(c10), Some(c01), Some(c11)) = (uv_00, uv_10, uv_01, uv_11) else {
+                continue;
+            };
+            let unswapped =
+                c00[0] == c01[0] && c10[0] == c11[0] && c00[0] != c10[0]
+                    && c00[1] == c10[1] && c01[1] == c11[1] && c00[1] != c01[1];
+            let swapped =
+                c00[0] == c10[0] && c01[0] == c11[0] && c00[0] != c01[0]
+                    && c00[1] == c01[1] && c10[1] == c11[1] && c00[1] != c10[1];
+            if !unswapped && !swapped {
+                continue;
+            }
+            let start = steps[0];
+            let dir = if steps[1] == ((start + 1) & 3)
+                && steps[2] == ((start + 2) & 3)
+                && steps[3] == ((start + 3) & 3)
+            {
+                0u8
+            } else if steps[1] == ((start + 3) & 3)
+                && steps[2] == ((start + 2) & 3)
+                && steps[3] == ((start + 1) & 3)
+            {
+                1u8
+            } else {
+                continue;
+            };
+            let plane = p[0][axis] as u8;
+            let slice_id = ((axis * 2 + usize::from(dir)) * 17 + usize::from(plane)) as u8;
+            let uv_key = ((start as u8) << 4)
+                | (dir << 3)
+                | (u8::from(swapped) << 2)
+                | (u8::from(c00[0] != 0) << 1)
+                | u8::from(c00[1] != 0);
+            let tint = if has_tints {
+                self.solid_tints[idx]
+            } else {
+                packed::UNKNOWN_TINT
+            };
+            entries.push((
+                slice_id,
+                idx as u32,
+                lo_u as u8,
+                lo_w as u8,
+                MergeKey {
+                    layer,
+                    light,
+                    color,
+                    tint,
+                    uv_key,
+                },
+            ));
+        }
+
+        if entries.len() <= 1 {
+            return;
+        }
+        entries.sort_unstable_by_key(|e| e.0);
+
+        let mut keep = vec![true; quads_len];
+        let mut dims = vec![[1u8; 2]; quads_len];
+        let mut any_merged = false;
+
+        let mut i = 0;
+        while i < entries.len() {
+            let slice_id = entries[i].0;
+            let mut end = i + 1;
+            while end < entries.len() && entries[end].0 == slice_id {
+                end += 1;
+            }
+            if end - i > 1 {
+                let dir6 = usize::from(slice_id) / 17;
+                let axis = dir6 / 2;
+                let (u_axis, w_axis) = ((axis + 1) % 3, (axis + 2) % 3);
+                let mut grid = [u32::MAX; 256];
+                for &(.., q_idx, u, w, _) in &entries[i..end] {
+                    grid[usize::from(w) * 16 + usize::from(u)] = q_idx;
+                }
+                let mut keys = [MergeKey {
+                    layer: 0,
+                    light: 0,
+                    color: 0,
+                    tint: 0,
+                    uv_key: 0,
+                }; 256];
+                for &(.., u, w, key) in &entries[i..end] {
+                    keys[usize::from(w) * 16 + usize::from(u)] = key;
+                }
+                for w in 0..16usize {
+                    for u in 0..16usize {
+                        let cell = w * 16 + u;
+                        let rep = grid[cell];
+                        if rep == u32::MAX {
+                            continue;
+                        }
+                        let key = keys[cell];
+                        let mut width = 1usize;
+                        while u + width < 16 {
+                            let c = w * 16 + u + width;
+                            if grid[c] == u32::MAX || keys[c] != key {
+                                break;
+                            }
+                            width += 1;
+                        }
+                        let mut height = 1usize;
+                        'outer: while w + height < 16 {
+                            for du in 0..width {
+                                let c = (w + height) * 16 + u + du;
+                                if grid[c] == u32::MAX || keys[c] != key {
+                                    break 'outer;
+                                }
+                            }
+                            height += 1;
+                        }
+                        if width > 1 || height > 1 {
+                            any_merged = true;
+                            let rep_idx = rep as usize;
+                            dims[rep_idx] = [width as u8, height as u8];
+                            let u_end = (u + width) as f32;
+                            let w_end = (w + height) as f32;
+                            let u_hi_orig = (u + 1) as f32;
+                            let w_hi_orig = (w + 1) as f32;
+                            for v in &mut self.solid[rep_idx * 4..rep_idx * 4 + 4] {
+                                if v.pos[u_axis] == u_hi_orig {
+                                    v.pos[u_axis] = u_end;
+                                }
+                                if v.pos[w_axis] == w_hi_orig {
+                                    v.pos[w_axis] = w_end;
+                                }
+                            }
+                            for dw in 0..height {
+                                for du in 0..width {
+                                    let c = (w + dw) * 16 + u + du;
+                                    if du != 0 || dw != 0 {
+                                        keep[grid[c] as usize] = false;
+                                    }
+                                    grid[c] = u32::MAX;
+                                }
+                            }
+                        } else {
+                            grid[cell] = u32::MAX;
+                        }
+                    }
+                }
+            }
+            i = end;
+        }
+
+        if !any_merged {
+            return;
+        }
+
+        let mut write = 0usize;
+        for read in 0..quads_len {
+            if !keep[read] {
+                continue;
+            }
+            if write != read {
+                self.solid.copy_within(read * 4..read * 4 + 4, write * 4);
+                if has_tints {
+                    self.solid_tints[write] = self.solid_tints[read];
+                }
+                if has_sources {
+                    self.solid_sources[write] = self.solid_sources[read];
+                }
+            }
+            dims[write] = dims[read];
+            write += 1;
+        }
+        self.solid.truncate(write * 4);
+        if has_tints {
+            self.solid_tints.truncate(write);
+        }
+        if has_sources {
+            self.solid_sources.truncate(write);
+        }
+        dims.truncate(write);
+        self.solid_greedy = dims;
     }
 
     /// Every face emitted since `start` belongs to this block, including multipart,
@@ -2920,6 +3237,15 @@ impl Mesher<'_> {
         if !self.tables.section_geometry.is_empty() {
             mod_geometry::add(self, &mut tints, &mut out);
         }
+        if greedy_meshing()
+            && !self.smooth_lighting
+            && self.blend_radius == 0
+            && !self.shader_pack
+            && !self.looks
+            && packed::packing()
+        {
+            out.greedy_merge_solid();
+        }
         tints.return_to(&mut scratch.tints);
         out.finish_sprite_layers();
         out
@@ -3578,5 +3904,53 @@ mod quarter_tests {
         mesh.note_sprite_layer(7);
         mesh.note_sprite_layer(12);
         assert_eq!(mesh.sprite_layers, [7, 3, 12]);
+    }
+
+    #[test]
+    fn greedy_merge_solid_merges_coplanar_opaque_faces() {
+        let mut mesh = SectionMesh::default();
+        let make_top = |x: f32, z: f32, layer: u16, color: u32| {
+            let v = |px: f32, pz: f32, u: u16, v: u16| TerrainVertex {
+                pos: [px, 4.0, pz],
+                uv: [u, v],
+                layer,
+                light: 0x00F0,
+                color,
+            };
+            [
+                v(x, z, 0, 0),
+                v(x, z + 1.0, 0, 32768),
+                v(x + 1.0, z + 1.0, 32768, 32768),
+                v(x + 1.0, z, 32768, 0),
+            ]
+        };
+        // 3x2 rectangle of identical opaque top faces at y=4, x=1..4, z=2..4.
+        for x in 1..4 {
+            for z in 2..4 {
+                mesh.solid.extend(make_top(
+                    x as f32,
+                    z as f32,
+                    OPAQUE_LAYER | 5,
+                    0xFF80_8080,
+                ));
+                mesh.solid_tints.push(packed::WHITE);
+            }
+        }
+        // Plus one different-layer face at x=4, z=2 that must not merge.
+        mesh.solid
+            .extend(make_top(4.0, 2.0, OPAQUE_LAYER | 6, 0xFF80_8080));
+        mesh.solid_tints.push(packed::WHITE);
+
+        mesh.greedy_merge_solid();
+        assert_eq!(mesh.solid.len() / 4, 2);
+        assert_eq!(mesh.solid_greedy.len(), 2);
+        assert_eq!(mesh.solid_greedy[0], [2, 3]);
+        assert_eq!(mesh.solid_greedy[1], [1, 1]);
+
+        packed::pack_quads(true);
+        mesh.sort_solid();
+        packed::pack_quads(false);
+        assert_eq!(mesh.sides.quads(), 2);
+        assert_eq!(mesh.packed.len(), 4);
     }
 }

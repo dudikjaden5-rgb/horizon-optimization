@@ -1442,6 +1442,11 @@ pub(super) fn make_streaming(
     streaming.leaf_culling = settings
         .horizon
         .leaf_culling_effective(&settings.resource_packs);
+    horizon_client_render::mesher::set_greedy_meshing(
+        settings
+            .horizon
+            .greedy_meshing_effective(settings.smooth_lighting, settings.biome_blend),
+    );
     streaming.biome_zoom = BiomeZoom::new(obfuscate_seed(seed));
     let facts = horizon_world::dimension_type::DimensionFacts::of_builtin_level(
         horizon_core::LevelKey::builtin_or_overworld(dim.id()),

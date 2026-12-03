@@ -296,6 +296,17 @@ pub(super) fn sort_sourced(
     sources: &mut Vec<TerrainSource>,
     looks: &mut Vec<QuadLook>,
 ) -> Sides {
+    sort_sourced_with_greedy(solid, tints, sources, looks, &mut Vec::new())
+}
+
+/// `sort`, moving each quad's tint, source, look and greedy `[size_u, size_w]` with it.
+pub(super) fn sort_sourced_with_greedy(
+    solid: &mut Vec<TerrainVertex>,
+    tints: &mut Vec<u32>,
+    sources: &mut Vec<TerrainSource>,
+    looks: &mut Vec<QuadLook>,
+    greedy: &mut Vec<[u8; 2]>,
+) -> Sides {
     if !sources.is_empty() {
         sources.resize(solid.len() / 4, TerrainSource::default());
     }
@@ -303,8 +314,9 @@ pub(super) fn sort_sourced(
         looks.resize(solid.len() / 4, QuadLook::default());
     }
     let grouped = GROUPED.load(Ordering::Relaxed);
-    SORT_SCRATCH
-        .with_borrow_mut(|scratch| sort_with(solid, tints, sources, looks, grouped, scratch))
+    SORT_SCRATCH.with_borrow_mut(|scratch| {
+        sort_with_greedy(solid, tints, sources, looks, greedy, grouped, scratch)
+    })
 }
 
 /// `sort`, with all the opaque parts first when `grouped`.
@@ -336,6 +348,7 @@ struct SortScratch {
     tints: Vec<u32>,
     sources: Vec<TerrainSource>,
     looks: Vec<QuadLook>,
+    greedy: Vec<[u8; 2]>,
 }
 thread_local! {
     static SORT_SCRATCH: std::cell::RefCell<SortScratch> = Default::default();
@@ -836,6 +849,7 @@ fn sort_order_full_width(
     }
 }
 
+#[cfg(test)]
 fn sort_with(
     solid: &mut Vec<TerrainVertex>,
     tints: &mut Vec<u32>,
@@ -844,22 +858,66 @@ fn sort_with(
     grouped: bool,
     scratch: &mut SortScratch,
 ) -> Sides {
-    sort_with_compact_limit(
+    sort_with_greedy(
         solid,
         tints,
         sources,
         looks,
+        &mut Vec::new(),
+        grouped,
+        scratch,
+    )
+}
+
+fn sort_with_greedy(
+    solid: &mut Vec<TerrainVertex>,
+    tints: &mut Vec<u32>,
+    sources: &mut Vec<TerrainSource>,
+    looks: &mut Vec<QuadLook>,
+    greedy: &mut Vec<[u8; 2]>,
+    grouped: bool,
+    scratch: &mut SortScratch,
+) -> Sides {
+    sort_with_compact_limit_greedy(
+        solid,
+        tints,
+        sources,
+        looks,
+        greedy,
         grouped,
         scratch,
         MAX_COMPACT_QUADS,
     )
 }
 
+#[cfg(test)]
 fn sort_with_compact_limit(
     solid: &mut Vec<TerrainVertex>,
     tints: &mut Vec<u32>,
     sources: &mut Vec<TerrainSource>,
     looks: &mut Vec<QuadLook>,
+    grouped: bool,
+    scratch: &mut SortScratch,
+    compact_limit: usize,
+) -> Sides {
+    sort_with_compact_limit_greedy(
+        solid,
+        tints,
+        sources,
+        looks,
+        &mut Vec::new(),
+        grouped,
+        scratch,
+        compact_limit,
+    )
+}
+
+fn sort_with_compact_limit_greedy(
+    solid: &mut Vec<TerrainVertex>,
+    tints: &mut Vec<u32>,
+    sources: &mut Vec<TerrainSource>,
+    looks: &mut Vec<QuadLook>,
+    greedy: &mut Vec<[u8; 2]>,
     grouped: bool,
     scratch: &mut SortScratch,
     compact_limit: usize,
@@ -874,6 +932,7 @@ fn sort_with_compact_limit(
         tints: sorted_tints,
         sources: sorted_sources,
         looks: sorted_looks,
+        greedy: sorted_greedy,
     } = scratch;
     let (quads, rest) = solid.as_chunks::<4>();
     debug_assert!(rest.is_empty(), "solid vertices come in quads");
@@ -1151,6 +1210,12 @@ fn sort_with_compact_limit(
             sorted_looks.extend(order.iter().map(|&i| looks[i as usize]));
             looks.clear();
             looks.extend_from_slice(sorted_looks);
+        }
+        if greedy.len() == quads_len {
+            sorted_greedy.clear();
+            sorted_greedy.extend(order.iter().map(|&i| greedy[i as usize]));
+            greedy.clear();
+            greedy.extend_from_slice(sorted_greedy);
         }
     }
     Sides {
