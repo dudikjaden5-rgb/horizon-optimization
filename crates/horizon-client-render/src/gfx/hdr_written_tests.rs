@@ -414,7 +414,7 @@ impl<'a> Draw<'a> {
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let mut entries = vec![];
-        for binding in 0..if terrain { 13 } else { 8 } {
+        for binding in 0..if terrain { 14 } else { 8 } {
             let sampler = if terrain {
                 binding == 2 || binding == 4
             } else {
@@ -979,12 +979,12 @@ fn float_stars_keep_the_original_rgb_with_brightness_as_coverage() {
 fn material_gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance = super::super::test_gpu::instance();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-    if adapter.limits().max_sampled_textures_per_shader_stage < 19 {
+    if adapter.limits().max_sampled_textures_per_shader_stage < 20 {
         return None;
     }
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_limits: wgpu::Limits {
-            max_sampled_textures_per_shader_stage: 19,
+            max_sampled_textures_per_shader_stage: 20,
             ..Default::default()
         },
         ..Default::default()

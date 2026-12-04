@@ -213,7 +213,7 @@ pub(in crate::gfx) fn bind_group_layout(device: &wgpu::Device) -> wgpu::BindGrou
 /// Bind group layout entries for `terrain.wgsl` `@group(0)` extended with `ShaderStages::MESH`
 /// visibility alongside vertex and fragment stages.
 pub(in crate::gfx) fn terrain_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
-    let mut entries = crate::gfx::native_material::terrain_entries();
+    let mut entries = crate::gfx::native_material::horizon_terrain_entries();
     for entry in &mut entries {
         entry.visibility |= wgpu::ShaderStages::MESH;
     }
@@ -2522,6 +2522,7 @@ mod tests {
             &lightmap_view,
             &sampler,
             &emission_view,
+            &sprite_view,
         );
 
         let top_quad =
@@ -3572,6 +3573,7 @@ mod tests {
             &lightmap_view,
             &sampler,
             &emission_view,
+            &sprite_view,
         );
 
         let top_quad = |x: f32, z: f32, layer: u16, color: u32| -> [TerrainVertex; 4] {

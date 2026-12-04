@@ -83,7 +83,7 @@ mod tests {
         });
         let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &gfx::native_material::terrain_entries(),
+            entries: &gfx::native_material::horizon_terrain_entries(),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,

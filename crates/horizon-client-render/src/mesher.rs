@@ -2209,6 +2209,9 @@ mod reuse_tests;
 mod tint_tests;
 /// Set on a terrain vertex's sprite layer when its texture alpha must be ignored.
 pub const OPAQUE_LAYER: u16 = 1 << 15;
+/// Sprite layers from this base onward index the separate `static_entity_sprites` 2D array
+/// rather than the block atlas (`terrain.wgsl`'s `STATIC_ENTITY_LAYER_BASE`).
+pub const STATIC_ENTITY_LAYER_BASE: u16 = 0x7f00;
 /// `TerrainVertex::color`'s alpha byte, stored inverted so the usual 0xFF means nothing: bits
 /// 0..2 (`TIER_BITS`) 7 minus how brightly the face shines in HDR output (`gfx/hdr.rs`), the
 /// tier plus 4 for one that shines all over (`WHOLE`); bit 3 (`FLUID_BIT`) clear on a fluid

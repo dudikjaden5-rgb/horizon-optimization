@@ -889,6 +889,88 @@ struct BoxTest {
     phase2: [wgpu::ComputePipeline; 3],
 }
 
+fn with_subgroups(source: &str, subgroups: bool) -> String {
+    if !subgroups {
+        return source.to_owned();
+    }
+    const SUBGROUP_SCAN: &str = r#"fn wg_reduce_sum(vals: vec4<u32>, lane: u32, sg_lane: u32, sg_size: u32) -> vec4<u32> {
+    let sg_id = lane / sg_size;
+    let num_sg = (256u + sg_size - 1u) / sg_size;
+    let sg_sum = subgroupAdd(vals);
+    if sg_lane == 0u {
+        partial[sg_id] = sg_sum;
+    }
+    workgroupBarrier();
+    if sg_id == 0u {
+        var acc = vec4<u32>(0u);
+        for (var base = 0u; base < num_sg; base += sg_size) {
+            let idx = base + sg_lane;
+            let v = select(vec4<u32>(0u), partial[idx], idx < num_sg);
+            acc += subgroupAdd(v);
+        }
+        if sg_lane == 0u {
+            partial[0] = acc;
+        }
+    }
+    workgroupBarrier();
+    let res = partial[0];
+    workgroupBarrier();
+    return res;
+}
+
+fn wg_exclusive_scan(vals: vec4<u32>, lane: u32, sg_lane: u32, sg_size: u32) -> ScanOut {
+    let sg_id = lane / sg_size;
+    let num_sg = (256u + sg_size - 1u) / sg_size;
+    let excl_sub = subgroupExclusiveAdd(vals);
+    let sg_sum = subgroupAdd(vals);
+    if sg_lane == 0u {
+        partial[sg_id] = sg_sum;
+    }
+    workgroupBarrier();
+    if sg_id == 0u {
+        var acc = vec4<u32>(0u);
+        for (var base = 0u; base < num_sg; base += sg_size) {
+            let idx = base + sg_lane;
+            let v = select(vec4<u32>(0u), partial[idx], idx < num_sg);
+            let excl_v = subgroupExclusiveAdd(v);
+            if idx < num_sg {
+                partial[idx] = acc + excl_v;
+            }
+            acc += subgroupAdd(v);
+        }
+        if sg_lane == 0u {
+            partial[255] = acc;
+        }
+    }
+    workgroupBarrier();
+    let excl = partial[sg_id] + excl_sub;
+    let total = partial[255];
+    workgroupBarrier();
+    return ScanOut(excl, total);
+}"#;
+    let start = source
+        .find("// SUBGROUP_SCAN_START")
+        .expect("SUBGROUP_SCAN_START marker");
+    let end = source
+        .find("// SUBGROUP_SCAN_END")
+        .expect("SUBGROUP_SCAN_END marker")
+        + "// SUBGROUP_SCAN_END".len();
+    let mut out = String::with_capacity(source.len() + 256);
+    out.push_str("enable subgroups;\n");
+    out.push_str(&source[..start]);
+    out.push_str(SUBGROUP_SCAN);
+    out.push_str(&source[end..]);
+    out
+        .replace(
+            "fn scan(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {\n    scan_page(group.x, lane, 0u, 0u, 1u);\n}",
+            "fn scan(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32, @builtin(subgroup_invocation_id) sg_lane: u32, @builtin(subgroup_size) sg_size: u32) {\n    scan_page(group.x, lane, 0u, sg_lane, sg_size);\n}",
+        )
+        .replace(
+            "fn scan2(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {\n    scan_page(group.x, lane, 1u, 0u, 1u);\n}",
+            "fn scan2(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32, @builtin(subgroup_invocation_id) sg_lane: u32, @builtin(subgroup_size) sg_size: u32) {\n    scan_page(group.x, lane, 1u, sg_lane, sg_size);\n}",
+        )
+}
+
 impl BoxTest {
     /// `occlusion`: either the world pass's colour format (`Early` raster fallback)
     /// or `Cull`'s Hi-Z read layout (`Compute` Hi-Z). `None` when the device fails
@@ -931,11 +1013,14 @@ impl BoxTest {
                         entry(12, S::COMPUTE, storage(true)),
                     ],
                 });
-                let source = [
-                    include_str!("gpu_culling.wgsl"),
-                    include_str!("gpu_occlusion.wgsl"),
-                ]
-                .concat();
+                let source = with_subgroups(
+                    &[
+                        include_str!("gpu_culling.wgsl"),
+                        include_str!("gpu_occlusion.wgsl"),
+                    ]
+                    .concat(),
+                    device.features().contains(wgpu::Features::SUBGROUP),
+                );
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("GPU culling Hi-Z test"),
                     source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -974,12 +1059,15 @@ impl BoxTest {
                         entry(12, S::VERTEX, storage(true)),
                     ],
                 });
-                let source = [
-                    include_str!("gpu_culling.wgsl"),
-                    include_str!("gpu_occlusion.wgsl"),
-                    EARLY_FS_BOX,
-                ]
-                .concat();
+                let source = with_subgroups(
+                    &[
+                        include_str!("gpu_culling.wgsl"),
+                        include_str!("gpu_occlusion.wgsl"),
+                        EARLY_FS_BOX,
+                    ]
+                    .concat(),
+                    device.features().contains(wgpu::Features::SUBGROUP),
+                );
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("GPU culling occlusion test"),
                     source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -1174,9 +1262,13 @@ impl GpuCulling {
                 storage(8, true),
             ],
         });
+        let source = with_subgroups(
+            include_str!("gpu_culling.wgsl"),
+            device.features().contains(wgpu::Features::SUBGROUP),
+        );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GPU culling"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("gpu_culling.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("GPU culling"),
@@ -4033,6 +4125,26 @@ struct Quad {
                 let (i, q) = (p / row * 16 + p % row / 4, p % 4);
                 assert_eq!(got, want, "frame {frame}, section {i}, quad {q}");
             }
+        }
+    }
+
+    #[test]
+    fn non_subgroup_fallback_shader_validates() {
+        for src in [
+            with_subgroups(include_str!("gpu_culling.wgsl"), false),
+            with_subgroups(
+                &[include_str!("gpu_culling.wgsl"), include_str!("gpu_occlusion.wgsl")].concat(),
+                false,
+            ),
+        ] {
+            let module = naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         }
     }
 }

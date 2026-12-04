@@ -64,6 +64,8 @@ struct Globals {
 // pixels must reach to shine in HDR output: r where the bright parts shine, g
 // where all of it does (gfx/hdr_stats.rs, measured from the sprite itself).
 @group(0) @binding(12) var emission_thresholds: texture_2d<f32>;
+@group(0) @binding(13) var static_entity_sprites: texture_2d_array<f32>;
+const STATIC_ENTITY_LAYER_BASE: u32 = 0x7f00u;
 // How many sprite arrays hold layers (a pipeline constant): 1 for vanilla,
 // which then samples exactly as before.
 override SPRITE_ARRAYS: u32 = 1u;
@@ -75,6 +77,16 @@ override SPRITE_SPLIT: u32 = 2048u;
 override HDR_LIGHTING: bool = true;
 // A sprite sampled with the given gradients, from whichever array holds its layer.
 fn sprite_grad(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    if layer >= STATIC_ENTITY_LAYER_BASE {
+        return textureSampleGrad(
+            static_entity_sprites,
+            sprite_sampler,
+            uv,
+            i32(layer - STATIC_ENTITY_LAYER_BASE),
+            dx,
+            dy,
+        );
+    }
     let l = i32(layer % SPRITE_SPLIT);
     if SPRITE_ARRAYS == 1u {
         return textureSampleGrad(sprites, sprite_sampler, uv, l, dx, dy);
@@ -92,6 +104,15 @@ fn sprite_grad(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<
 }
 // The same at an explicit mip level.
 fn sprite_level(uv: vec2<f32>, layer: u32, lod: f32) -> vec4<f32> {
+    if layer >= STATIC_ENTITY_LAYER_BASE {
+        return textureSampleLevel(
+            static_entity_sprites,
+            sprite_sampler,
+            uv,
+            i32(layer - STATIC_ENTITY_LAYER_BASE),
+            lod,
+        );
+    }
     let l = i32(layer % SPRITE_SPLIT);
     if SPRITE_ARRAYS == 1u {
         return textureSampleLevel(sprites, sprite_sampler, uv, l, lod);
@@ -107,21 +128,31 @@ fn sprite_level(uv: vec2<f32>, layer: u32, lod: f32) -> vec4<f32> {
         default: { return textureSampleLevel(sprites_7, sprite_sampler, uv, l, lod); }
     }
 }
+fn sprite_tex_size(layer: u32) -> f32 {
+    if layer >= STATIC_ENTITY_LAYER_BASE {
+        return f32(textureDimensions(static_entity_sprites).x);
+    }
+    return globals.filtering.y;
+}
+fn sprite_log_size(layer: u32) -> f32 {
+    if layer >= STATIC_ENTITY_LAYER_BASE {
+        return log2(max(f32(textureDimensions(static_entity_sprites).x), 1.0));
+    }
+    return globals.filtering.w;
+}
+fn sprite_single_mip(layer: u32) -> f32 {
+    if layer >= STATIC_ENTITY_LAYER_BASE {
+        return log2(max(f32(textureDimensions(static_entity_sprites).x), 1.0));
+    }
+    return globals.filtering.z;
+}
 // texture_sampling.glsl's sampleNearest: the sprite's texels stay square pixels, blending only
 // across the one screen pixel where two meet, so a linear (and anisotropic) sampler keeps them crisp.
 // `tiled`: a distant tile's face takes its sprite again per block, so its gradients span many
 // sprites while `uv` stays inside one (see `tile_uv` below).
 fn sample_nearest(uv: vec2<f32>, layer: u32, pixel: vec2<f32>, du: vec2<f32>, dv: vec2<f32>,
                   texel_screen: vec2<f32>, tiled: bool) -> vec4<f32> {
-    if u32(globals.filtering.x) == 3u {
-        if tiled {
-            let max_grad_sq = max(dot(du, du), dot(dv, dv));
-            return sprite_level(uv, layer,
-                max(0.0, 0.5 * log2(max(max_grad_sq, 1e-36)) + globals.filtering.w));
-        }
-        return sprite_grad(uv, layer, du, dv);
-    }
-    let texel_coords = uv * globals.filtering.y;
+    let texel_coords = uv * sprite_tex_size(layer);
     let center = round(texel_coords) - 0.5;
     var offset = texel_coords - center;
     offset = (offset - 0.5) * pixel / max(texel_screen, vec2(1e-12)) + 0.5;
@@ -133,7 +164,7 @@ fn sample_nearest(uv: vec2<f32>, layer: u32, pixel: vec2<f32>, du: vec2<f32>, dv
         // Asking for the level the gradients give takes the one tap an anisotropy of 1 would.
         let max_grad_sq = max(dot(du, du), dot(dv, dv));
         return sprite_level(at, layer,
-            max(0.0, 0.5 * log2(max(max_grad_sq, 1e-36)) + globals.filtering.w));
+            max(0.0, 0.5 * log2(max(max_grad_sq, 1e-36)) + sprite_log_size(layer)));
     }
     return sprite_grad(at, layer, du, dv);
 }
@@ -164,11 +195,11 @@ fn rotated_grid(uv: vec2<f32>, layer: u32, pixel: vec2<f32>, du: vec2<f32>,
     // = 0.25 * log2(dot(du, du) * dot(dv, dv)) + log2(sprite_size).
     // 1e-36 is a normal f32 (> FLT_MIN) so FTZ GPUs never flush it to 0 before `log2`.
     let area_sq = dot(du, du) * dot(dv, dv);
-    let exact = max(0.0, 0.25 * log2(max(area_sq, 1e-36)) + globals.filtering.w);
+    let exact = max(0.0, 0.25 * log2(max(area_sq, 1e-36)) + sprite_log_size(layer));
     // From this level on the sprite is a single texel (0: the views stop before one is), and
     // the sampler clamps any level past it to it: there every tap reads the same value, so
     // one tap gives the four's mean. Distant tiles sit there.
-    let single = globals.filtering.z;
+    let single = sprite_single_mip(layer);
     if single > 0.0 && floor(exact) >= single {
         return sprite_level(uv, layer, floor(exact));
     }
@@ -204,11 +235,11 @@ fn sprite_at(tiled: vec2<f32>, layer: u32, du: vec2<f32>, dv: vec2<f32>) -> vec4
         if tiled_face {
             let max_grad_sq = max(dot(du, du), dot(dv, dv));
             return sprite_level(uv, layer,
-                max(0.0, 0.5 * log2(max(max_grad_sq, 1e-36)) + globals.filtering.w));
+                max(0.0, 0.5 * log2(max(max_grad_sq, 1e-36)) + sprite_log_size(layer)));
         }
         return sprite_grad(uv, layer, du, dv);
     }
-    let pixel = vec2(1.0 / globals.filtering.y);
+    let pixel = vec2(1.0 / sprite_tex_size(layer));
     let sq = du * du + dv * dv;
     if u32(globals.filtering.x) == 1u {
         return sample_rgss(uv, layer, pixel, du, dv, sq, tiled_face);
@@ -489,16 +520,17 @@ const FAR_BASE: u32 = 0x20000000u;
 // `TerrainVertex::tiled`: a far tile's UVs are in blocks from the face's corner, this many
 // fixed-point steps each (`mesher::TILED_UV_STEPS`).
 const TILED_UV_STEPS: f32 = 32.0;
-// A vertex's words: position bits, then UV, layer with light, colour.
+// A vertex's words: position bits, then UV, layer with light, colour, and greedy UV flag.
 struct ArenaCorner {
     p: vec3<u32>,
     r: vec3<u32>,
+    greedy_uv: bool,
 }
 fn arena_vertex(v: u32) -> ArenaCorner {
     let a = arena_page[v * 3u];
     let b = arena_page[v * 3u + 1u];
     let c = arena_page[v * 3u + 2u];
-    return ArenaCorner(vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y));
+    return ArenaCorner(vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y), false);
 }
 // Exact integer `(g * ch) / 255u` for bytes `g` and `ch` in 0..=255 without integer division.
 fn mul_div_255(g: u32, ch: u32) -> u32 {
@@ -571,9 +603,9 @@ fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
         | (mul_div_255(g, t & 255u) << 16u)
         | alpha;
     let packed_uv = select((u << 10u) | (v << 26u), u | (v << 16u), greedy);
-    let packed_layer_light = (hi.x & 0xffffu) | (packed_light << 16u) | select(0u, 1u << 16u, greedy);
+    let packed_layer_light = (hi.x & 0xffffu) | (packed_light << 16u);
     return ArenaCorner(bitcast<vec3<u32>>(vec3<f32>(pos)),
-        vec3(packed_uv, packed_layer_light, color));
+        vec3(packed_uv, packed_layer_light, color), greedy);
 }
 // `lod::packed::Face::vertices`: corner `corner` of the far record whose words are lo (0 to
 // 2) and hi (3 to 5). A far quad is a rectangle in an axis-aligned plane with one colour,
@@ -606,7 +638,7 @@ fn far_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
     // coordinate is whole, so the mesher's `floor` of the least corner is the corner itself.
     let uv = vec2<u32>(vec2(far_u - u0, v1 - far_v) * TILED_UV_STEPS);
     // Word 1 is the layer with the light, word 0 the colour, as a vertex holds them.
-    return ArenaCorner(bitcast<vec3<u32>>(pos), vec3(uv.x | (uv.y << 16u), lo.y, lo.x));
+    return ArenaCorner(bitcast<vec3<u32>>(pos), vec3(uv.x | (uv.y << 16u), lo.y, lo.x), false);
 }
 // A solid draw's vertex `vertex`, and the slot its block is found by (`block_slots`, 64
 // slots a block): the vertex's own, or its quad's record's. `packed`: it has a record.
@@ -663,15 +695,13 @@ struct CornerInputs {
     light: vec2<u32>,
 }
 fn corner_inputs(c: ArenaCorner) -> CornerInputs {
-    let greedy_uv = (c.r.y & (1u << 16u)) != 0u;
     let uv = select(
         vec2(c.r.x & 0xffffu, c.r.x >> 16u),
         vec2((c.r.x & 0xffffu) << 10u, (c.r.x >> 16u) << 10u),
-        greedy_uv,
+        c.greedy_uv,
     );
-    let light_bits = c.r.y & ~(1u << 16u);
     return CornerInputs(bitcast<vec3<f32>>(c.p), uv, corner_layer(c), unorm8x4(c.r.z),
-        vec2((light_bits >> 16u) & 0xffu, light_bits >> 24u));
+        vec2((c.r.y >> 16u) & 0xffu, c.r.y >> 24u));
 }
 fn corner_vertex(c: ArenaCorner, origin: vec4<f32>) -> TerrainOut {
     let i = corner_inputs(c);

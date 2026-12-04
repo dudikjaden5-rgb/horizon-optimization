@@ -874,7 +874,7 @@ mod tests {
 
         let terrain_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Visbuffer test terrain layout"),
-            entries: &super::super::native_material::terrain_entries(),
+            entries: &super::super::native_material::horizon_terrain_entries(),
         });
         let dummy_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
@@ -1019,6 +1019,7 @@ mod tests {
             &lightmap_view,
             &sampler,
             &emission_view,
+            &sprite_view,
         );
 
         // Single +Y quad spanning x in [0, 8], z in [0, 6] at y = 2: RED on x = 0, BLUE on x = 8.

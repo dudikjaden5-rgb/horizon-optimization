@@ -6226,7 +6226,10 @@ impl Game<'_> {
         let world = &self.world;
         let particle_mode = self.settings.horizon.particle_culling;
         let use_instanced_particles = self.pack_ids.is_none()
-            && !self.renderer.as_ref().is_some_and(|r| r.improved_transparency);
+            && !self
+                .renderer
+                .as_ref()
+                .is_some_and(|r| r.improved_transparency || r.has_entity_stage());
         let opaque_particle_start = self.opaque_particle_instances.borrow().len();
         let translucent_particle_start = self.translucent_particle_instances.borrow().len();
         if use_instanced_particles {

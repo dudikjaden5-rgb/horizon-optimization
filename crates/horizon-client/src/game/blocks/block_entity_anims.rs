@@ -522,8 +522,78 @@ impl Game<'_> {
         self.sync_unbaked_block_entities();
     }
 
+    fn sync_sherd_pots(&mut self) {
+        let now = self.world.chunks.touch_cursor();
+        if self.be_anims.sherd_pots_cursor == Some(now) {
+            return;
+        }
+        let touched: Option<Vec<(i32, i32)>> = self
+            .be_anims
+            .sherd_pots_cursor
+            .and_then(|at| self.world.chunks.touched_since(at))
+            .map(|keys| keys.copied().collect());
+        let scan_chunk = |chunk: &horizon_client::chunk::Chunk, out: &mut Vec<[i32; 3]>| {
+            let Some(saved) = chunk.saved.as_deref() else {
+                return;
+            };
+            for t in &saved.block_entities {
+                if let Some(Tag::Compound(sherds)) = t.get("sherds")
+                    && !sherds.is_empty()
+                    && let [Some(x), Some(y), Some(z)] =
+                        [t.get("x"), t.get("y"), t.get("z")].map(number)
+                {
+                    out.push([x as i32, y as i32, z as i32]);
+                }
+            }
+        };
+        match touched {
+            Some(keys) => {
+                let mut found = Vec::new();
+                for key in keys {
+                    if let Some(prev) = self.be_anims.sherd_pots_by_chunk.remove(&key) {
+                        for pos in prev {
+                            self.be_anims.sherd_pots.remove(&pos);
+                        }
+                    }
+                    if let Some(chunk) = self.world.chunks.get(&key) {
+                        found.clear();
+                        scan_chunk(chunk, &mut found);
+                        if !found.is_empty() {
+                            for &pos in &found {
+                                self.be_anims.sherd_pots.insert(pos);
+                            }
+                            self.be_anims
+                                .sherd_pots_by_chunk
+                                .insert(key, std::mem::take(&mut found));
+                        }
+                    }
+                }
+            }
+            None => {
+                self.be_anims.sherd_pots_by_chunk.clear();
+                self.be_anims.sherd_pots.clear();
+                let mut found = Vec::new();
+                for (&key, chunk) in self.world.chunks.iter() {
+                    found.clear();
+                    scan_chunk(chunk, &mut found);
+                    if !found.is_empty() {
+                        for &pos in &found {
+                            self.be_anims.sherd_pots.insert(pos);
+                        }
+                        self.be_anims
+                            .sherd_pots_by_chunk
+                            .insert(key, std::mem::take(&mut found));
+                    }
+                }
+            }
+        }
+        self.be_anims.sherd_pots_cursor = Some(now);
+    }
+
     fn sync_unbaked_block_entities(&mut self) {
-        let mut next = horizon_client::fast_hash::FxHashSet::default();
+        self.sync_sherd_pots();
+        let mut next = std::mem::take(&mut self.be_anims.unbaked_scratch);
+        next.clear();
         for (&pos, lid) in &self.be_anims.chests {
             if lid.should_be_open || lid.openness > 0.0 || lid.o_openness > 0.0 {
                 next.insert(pos);
@@ -569,25 +639,13 @@ impl Game<'_> {
                 next.insert(pos);
             }
         }
-        for chunk in self.world.chunks.values() {
-            let Some(saved) = chunk.saved.as_deref() else {
-                continue;
-            };
-            for t in &saved.block_entities {
-                if let Some(Tag::Compound(sherds)) = t.get("sherds")
-                    && !sherds.is_empty()
-                    && let [Some(x), Some(y), Some(z)] =
-                        [t.get("x"), t.get("y"), t.get("z")].map(number)
-                {
-                    next.insert([x as i32, y as i32, z as i32]);
-                }
-            }
-        }
+        next.extend(self.be_anims.sherd_pots.iter().copied());
         let unchanged = match &self.streaming.unbaked_block_entities {
             None => next.is_empty(),
             Some(prev) => prev.len() == next.len() && next.iter().all(|p| prev.contains(p)),
         };
         if unchanged {
+            self.be_anims.unbaked_scratch = next;
             return;
         }
         let min_y = self.world.layout().min_y();
@@ -616,8 +674,9 @@ impl Game<'_> {
         self.streaming.unbaked_block_entities = if next.is_empty() {
             None
         } else {
-            Some(std::sync::Arc::new(next))
+            Some(std::sync::Arc::new(next.clone()))
         };
+        self.be_anims.unbaked_scratch = next;
     }
     /// `ConduitBlockEntity.serverTick` of every conduit in the chunks that
     /// tick blocks, with or without a renderer. The conduits are looked for

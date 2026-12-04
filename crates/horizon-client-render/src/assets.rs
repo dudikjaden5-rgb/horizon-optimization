@@ -477,9 +477,6 @@ impl RenderAssets {
         // overlays skip shared layers.
         if draws {
             emissive = crate::native_emissive::load_optifine(root.source(), &mut sprites);
-            for tex in crate::block_entity_render::STATIC_BLOCK_ENTITY_TEXTURES {
-                let _ = sprites.insert(&format!("minecraft:{tex}"));
-            }
         }
         sprites.save_disk_cache();
         if draws {
@@ -490,15 +487,9 @@ impl RenderAssets {
         // `finish` grows the buffer by doubling: keep only the bytes in use.
         sprites.pixels.shrink_to_fit();
         let static_block_entities = if draws {
-            crate::block_entity_render::StaticBlockEntityBaker::load(
-                root,
-                registry,
-                &sprites.layers,
-                &sprites.translucent,
-                &sprites.opaque,
-            )
-            .ok()
-            .map(Arc::new)
+            crate::block_entity_render::StaticBlockEntityBaker::load(root, registry)
+                .ok()
+                .map(Arc::new)
         } else {
             None
         };

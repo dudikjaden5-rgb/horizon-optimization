@@ -581,6 +581,16 @@ impl super::Renderer {
         self.executor.is_some_and(|c| c.entities)
     }
 
+    /// Whether the active shader pack has an `[entity]` stage that will own entity-pass drawing.
+    pub fn has_entity_stage(&self) -> bool {
+        self.draws_entity_stage()
+            || self
+                .external
+                .as_deref()
+                .and_then(|n| n.entity_layers())
+                .is_some()
+    }
+
     /// Whether the game names the runs of its entities (`take_entity_runs`): a pack's `[entity]`
     /// stage lights them, or its rays read them (`traces_entities`).
     pub fn names_entity_runs(&self) -> bool {

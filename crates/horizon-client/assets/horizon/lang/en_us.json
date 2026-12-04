@@ -713,6 +713,8 @@
   "Keeps fine plants in high-res packs from fading far away.": "Keeps fine plants in high-res packs from fading far away.",
   "Fast Nearest": "Fast Nearest",
   "Uses hardware nearest sampling on terrain when Texture Filtering is Off.": "Uses hardware nearest sampling on terrain when Texture Filtering is Off.",
+  "Greedy Meshing": "Greedy Meshing",
+  "Merges matching flat block faces into larger quads when Smooth Lighting is Off.": "Merges matching flat block faces into larger quads when Smooth Lighting is Off.",
   "Screenshot Quality": "Screenshot Quality",
   "F2 screenshots at this many times the game's resolution. Higher takes longer.": "F2 screenshots at this many times the game's resolution. Higher takes longer.",
   "Frame Generation": "Frame Generation",

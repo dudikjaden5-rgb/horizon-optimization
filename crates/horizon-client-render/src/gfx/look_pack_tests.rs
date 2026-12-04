@@ -381,7 +381,7 @@ fn material_module(
         12 => wgpu::BindingResource::TextureView(&thresholds_view),
         _ => wgpu::BindingResource::TextureView(&array),
     };
-    let entries: Vec<_> = (0..=12)
+    let entries: Vec<_> = (0..=13)
         .map(|binding| wgpu::BindGroupEntry {
             binding,
             resource: resource(binding),

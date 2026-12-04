@@ -32,11 +32,11 @@ fn vis_sprite(tiled: vec2<f32>, layer: u32, du: vec2<f32>, dv: vec2<f32>) -> vec
         if tiled_face {
             let max_grad_sq = max(dot(du, du), dot(dv, dv));
             return sprite_level(uv, layer,
-                max(0.0, 0.5 * log2(max(max_grad_sq, 1e-36)) + globals.filtering.w));
+                max(0.0, 0.5 * log2(max(max_grad_sq, 1e-36)) + sprite_log_size(layer)));
         }
         return sprite_grad(uv, layer, du, dv);
     }
-    let pixel = vec2(1.0 / globals.filtering.y);
+    let pixel = vec2(1.0 / sprite_tex_size(layer));
     let texel_screen = sqrt(du * du + dv * dv);
     if u32(globals.filtering.x) != 1u {
         return sample_nearest(uv, layer, pixel, du, dv, texel_screen, tiled_face);

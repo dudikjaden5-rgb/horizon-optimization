@@ -12,7 +12,7 @@
 //! (blocks, entities, game time) as closures, so the parity fixture can drive
 //! them with scripted inputs (`tools/test_block_entity_anim_parity.py`).
 use crate::block_entity_render::{AnimKind, BlockAnim};
-use crate::fast_hash::FxHashMap;
+use crate::fast_hash::{FxHashMap, FxHashSet};
 use horizon_core::{
     geometry::trig::{self, Mth},
     random::{LegacyRandom, RandomSource},
@@ -898,6 +898,12 @@ pub struct BlockEntityAnims {
     /// renderer's block entity revision they were read at.
     pub present: Vec<([i32; 3], Ticker)>,
     pub present_revision: Option<u64>,
+    /// Sherd-bearing decorated pots indexed by chunk key, kept in sync via `ChunkMap::touched_since`.
+    pub sherd_pots_by_chunk: FxHashMap<(i32, i32), Vec<[i32; 3]>>,
+    pub sherd_pots: FxHashSet<[i32; 3]>,
+    pub sherd_pots_cursor: Option<(u64, u64)>,
+    /// Reused scratch set for `sync_unbaked_block_entities` to avoid per-tick allocations.
+    pub unbaked_scratch: FxHashSet<[i32; 3]>,
 }
 impl Default for BlockEntityAnims {
     fn default() -> Self {
@@ -917,6 +923,10 @@ impl Default for BlockEntityAnims {
             kinds: Vec::new(),
             present: Vec::new(),
             present_revision: None,
+            sherd_pots_by_chunk: FxHashMap::default(),
+            sherd_pots: FxHashSet::default(),
+            sherd_pots_cursor: None,
+            unbaked_scratch: FxHashSet::default(),
         }
     }
 }

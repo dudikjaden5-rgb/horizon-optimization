@@ -469,9 +469,32 @@ pub(super) fn terrain_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
     ];
     entries.extend((5..=11).map(|binding| entry(binding, sprite_array)));
     entries.push(entry(12, texture(wgpu::TextureViewDimension::D2)));
+    entries
+}
+
+/// [`terrain_entries`] plus binding 13 (`static_entity_sprites`) and any extra sprite arrays
+/// (`MORE_ARRAYS_BINDING`+) for Horizon's own terrain renderer.
+pub(in crate::gfx) fn horizon_terrain_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    let sprite_array = wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+        view_dimension: wgpu::TextureViewDimension::D2Array,
+        multisampled: false,
+    };
+    let mut entries = terrain_entries();
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 13,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: sprite_array,
+        count: None,
+    });
     // The arrays past the first eight, where a pack needs them (gfx.rs `MORE_SPRITE_ARRAYS`).
     let more = super::bound_sprite_arrays().saturating_sub(super::SPRITE_ARRAYS);
-    entries.extend((0..more).map(|i| entry(super::MORE_ARRAYS_BINDING + i, sprite_array)));
+    entries.extend((0..more).map(|i| wgpu::BindGroupLayoutEntry {
+        binding: super::MORE_ARRAYS_BINDING + i,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: sprite_array,
+        count: None,
+    }));
     entries
 }
 
@@ -1864,7 +1887,7 @@ mod tests {
                 3 | 12 => wgpu::BindingResource::TextureView(&plain),
                 _ => wgpu::BindingResource::TextureView(&array),
             };
-            let entries: Vec<_> = (0..=12)
+            let entries: Vec<_> = (0..=13)
                 .map(|binding| wgpu::BindGroupEntry {
                     binding,
                     resource: resource(binding),
@@ -2127,7 +2150,7 @@ struct TestOut {{
             12 => wgpu::BindingResource::TextureView(&thresholds_view),
             _ => wgpu::BindingResource::TextureView(&array),
         };
-        let entries: Vec<_> = (0..=12)
+        let entries: Vec<_> = (0..=13)
             .map(|binding| wgpu::BindGroupEntry {
                 binding,
                 resource: resource(binding),

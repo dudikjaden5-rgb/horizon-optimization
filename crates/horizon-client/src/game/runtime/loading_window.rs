@@ -7,7 +7,7 @@ pub(super) fn prepare_renderer_textures(
     pack: &PackResources,
 ) -> horizon_client::gfx::PreparedTextures {
     let assets = &pack.render;
-    horizon_client::gfx::PreparedTextures::new(
+    let mut prepared = horizon_client::gfx::PreparedTextures::new(
         &assets.pixels.get(),
         assets.sprite_size,
         assets.texture_layers,
@@ -19,7 +19,16 @@ pub(super) fn prepare_renderer_textures(
         &assets.pbr_specular,
         assets.pbr_size,
         assets.texture_layers,
-    )
+    );
+    if let Some(baker) = &assets.static_block_entities {
+        prepared = prepared.with_static_entities(
+            &baker.sprite_pixels.get(),
+            baker.sprite_size,
+            baker.texture_layers,
+            &baker.sprite_mips,
+        );
+    }
+    prepared
 }
 
 /// Upload pack textures and create the renderer on the window's device.

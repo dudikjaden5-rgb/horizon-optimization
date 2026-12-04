@@ -1740,16 +1740,14 @@ struct StaticBakeEntry {
 /// pots, and copper golem statues, indexed by `BlockStateId`.
 pub struct StaticBlockEntityBaker {
     entries: Vec<Option<StaticBakeEntry>>,
+    pub sprite_pixels: crate::assets::SpritePixels,
+    pub sprite_size: u32,
+    pub texture_layers: u32,
+    pub sprite_mips: Vec<crate::mipmap::Settings>,
 }
 
 impl StaticBlockEntityBaker {
-    pub fn load(
-        root: &ResourceRoot,
-        registry: &BlockRegistry,
-        sprite_layers: &std::collections::BTreeMap<String, u32>,
-        translucent_layers: &[bool],
-        opaque_layers: &[bool],
-    ) -> Result<Self> {
+    pub fn load(root: &ResourceRoot, registry: &BlockRegistry) -> Result<Self> {
         let raw = std::fs::read(root.prepared().join("entity-models.json"))?;
         let all: Value = serde_json::from_slice(&raw)?;
         let models: HashMap<&'static str, ModelPart> = MODELS
@@ -1759,14 +1757,34 @@ impl StaticBlockEntityBaker {
         let vanilla = BlockEntityShapes::new(models.clone(), HashMap::new());
         let shapes = Self::load_shapes(root.source(), &models)
             .unwrap_or_else(|| BlockEntityShapes::new(models, HashMap::new()));
-        Ok(Self::from_shapes(
+        let mut entity_sprites = crate::sprites::Sprites::new(root.source().clone());
+        for tex in STATIC_BLOCK_ENTITY_TEXTURES {
+            let _ = entity_sprites.insert(&format!("minecraft:{tex}"));
+        }
+        for tex in shapes.textures.values() {
+            let key = if tex.contains(':') {
+                tex.clone()
+            } else {
+                format!("minecraft:{tex}")
+            };
+            let _ = entity_sprites.insert(&key);
+        }
+        entity_sprites.finish();
+        entity_sprites.pixels.shrink_to_fit();
+        let texture_layers = u32::try_from(entity_sprites.count())?;
+        let mut baker = Self::from_shapes(
             &shapes,
             &vanilla,
             registry,
-            sprite_layers,
-            translucent_layers,
-            opaque_layers,
-        ))
+            &entity_sprites.layers,
+            &entity_sprites.translucent,
+            &entity_sprites.opaque,
+        );
+        baker.sprite_pixels = crate::assets::SpritePixels::new(entity_sprites.pixels);
+        baker.sprite_size = entity_sprites.size;
+        baker.texture_layers = texture_layers;
+        baker.sprite_mips = entity_sprites.mips;
+        Ok(baker)
     }
 
     fn load_shapes(
@@ -1792,7 +1810,11 @@ impl StaticBlockEntityBaker {
                 format!("minecraft:{name}")
             };
             let &layer_u32 = sprite_layers.get(&key)?;
-            let layer = u16::try_from(layer_u32).ok()?;
+            let local_layer = u16::try_from(layer_u32).ok()?;
+            let layer = crate::mesher::STATIC_ENTITY_LAYER_BASE.checked_add(local_layer)?;
+            if layer >= crate::mesher::OPAQUE_LAYER {
+                return None;
+            }
             let translucent = translucent_layers
                 .get(layer_u32 as usize)
                 .copied()
@@ -1959,7 +1981,13 @@ impl StaticBlockEntityBaker {
                 }
             })
             .collect();
-        Self { entries }
+        Self {
+            entries,
+            sprite_pixels: crate::assets::SpritePixels::new(Vec::new()),
+            sprite_size: 16,
+            texture_layers: 0,
+            sprite_mips: Vec::new(),
+        }
     }
 
     #[inline]

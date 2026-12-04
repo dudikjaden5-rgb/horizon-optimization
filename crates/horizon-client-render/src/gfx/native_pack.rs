@@ -1298,7 +1298,7 @@ file = \"material.wgsl\"
         ]
         .into_iter()
         .chain((5..=11).map(|binding| (binding, array)))
-        .chain([(12, plain)])
+        .chain([(12, plain), (13, array)])
         .map(|(binding, ty)| entry(binding, ty))
         .collect::<Vec<_>>();
         let globals = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1415,7 +1415,7 @@ file = \"material.wgsl\"
             3 | 12 => wgpu::BindingResource::TextureView(&plain),
             _ => wgpu::BindingResource::TextureView(&array),
         };
-        let entries: Vec<_> = (0..=12)
+        let entries: Vec<_> = (0..=13)
             .map(|binding| wgpu::BindGroupEntry {
                 binding,
                 resource: resource(binding),
@@ -1593,7 +1593,7 @@ file = \"material.wgsl\"
             3 | 12 => wgpu::BindingResource::TextureView(&plain),
             _ => wgpu::BindingResource::TextureView(&array),
         };
-        let entries: Vec<_> = (0..=12)
+        let entries: Vec<_> = (0..=13)
             .map(|binding| wgpu::BindGroupEntry {
                 binding,
                 resource: resource(binding),

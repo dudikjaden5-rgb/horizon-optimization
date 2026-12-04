@@ -208,7 +208,7 @@ fn count2(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
 
 @compute @workgroup_size(256)
 fn scan2(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    scan_page(group.x, lane, 1u);
+    scan_page(group.x, lane, 1u, 0u, 1u);
 }
 
 @compute @workgroup_size(64)

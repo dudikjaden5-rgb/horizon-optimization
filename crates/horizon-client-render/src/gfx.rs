@@ -2024,6 +2024,7 @@ pub struct Renderer {
     /// past the ones in use, the Mipmap Levels option's levels), for native mods
     /// (`WorldDrawn::block_sprites`).
     sprite_views: Vec<wgpu::TextureView>,
+    static_entity_view: wgpu::TextureView,
     /// Incremented whenever `sprite_views` is rebuilt (e.g. Mipmap Levels or texture filtering
     /// changes), so an in-flight async native RT pack build compiled against older views is
     /// rejected as stale and rebuilt.
@@ -2414,7 +2415,7 @@ pub(crate) const SPRITE_ARRAYS: u32 = 8;
 /// Shader packs and native mods' draws still see the first [`SPRITE_ARRAYS`].
 pub(crate) const MORE_SPRITE_ARRAYS: u32 = 16;
 /// The binding of `sprites_8`, past group 0's others.
-const MORE_ARRAYS_BINDING: u32 = 13;
+const MORE_ARRAYS_BINDING: u32 = 14;
 /// Sampled textures per shader stage a GPU needs for [`MORE_SPRITE_ARRAYS`].
 const MORE_ARRAYS_TEXTURES: u32 = 32;
 /// The arrays terrain.wgsl binds on this device: [`SPRITE_ARRAYS`], or
@@ -2578,6 +2579,7 @@ fn terrain_group(
     lightmap: &wgpu::TextureView,
     lightmap_sampler: &wgpu::Sampler,
     emission_thresholds: &wgpu::TextureView,
+    static_entity_sprites: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     let view = |binding, view| wgpu::BindGroupEntry {
         binding,
@@ -2609,6 +2611,7 @@ fn terrain_group(
             view(10, &sprites[6]),
             view(11, &sprites[7]),
             view(12, emission_thresholds),
+            view(13, static_entity_sprites),
         ]
         .into_iter()
         .chain(
@@ -2630,6 +2633,8 @@ pub struct PreparedTextures {
     forcefield: (Vec<u8>, u32),
     /// The LabPBR maps' mip chains (normals, specular), their levels, layers and size.
     pbr: Option<(Vec<u8>, Vec<u8>, u32, u32, u32)>,
+    /// Separate 2D array for baked static block-entity textures: (mip_data, size, layers, levels).
+    static_entities: Option<(Vec<u8>, u32, u32, u32)>,
 }
 /// Every level of `layers` square RGBA layers of `size`, each the mean of four texels of the
 /// one above, layer major: the LabPBR maps' mips (their channels are data, not colour).
@@ -2692,6 +2697,7 @@ impl PreparedTextures {
             split,
             forcefield: mip_chain(forcefield.0, forcefield.1, &[], 0, 1),
             pbr: None,
+            static_entities: None,
         }
     }
 
@@ -2706,6 +2712,21 @@ impl PreparedTextures {
                 layers,
                 size,
             ));
+        }
+        self
+    }
+
+    /// With the baked static block-entity textures in their own small texture array.
+    pub fn with_static_entities(
+        mut self,
+        pixels: &[u8],
+        size: u32,
+        layers: u32,
+        settings: &[crate::mipmap::Settings],
+    ) -> Self {
+        if layers > 0 && !pixels.is_empty() {
+            let (mips, levels) = mip_chain(pixels, size, settings, 0, layers);
+            self.static_entities = Some((mips, size, layers, levels));
         }
         self
     }
@@ -3097,7 +3118,7 @@ impl Renderer {
         let terrain_entries = if surface_setup::mesh_shader::on(&device) {
             surface_setup::mesh_shader::terrain_entries()
         } else {
-            native_material::terrain_entries()
+            native_material::horizon_terrain_entries()
         };
         let bindings = kept.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Horizon terrain bindings"),
@@ -3790,6 +3811,36 @@ impl Renderer {
                 ..Default::default()
             });
         let sprite_views = sprite_views(&sprite_textures, &sprite_unused, None, bound_arrays);
+        let static_entity_view = match prepared.static_entities {
+            Some((mut mips, size, used, levels)) => {
+                let count = array_layers(used, gl);
+                mips.resize(mips.len() / used as usize * count as usize, 0);
+                upload::create_texture_with_data(
+                    &device,
+                    &queue,
+                    &wgpu::TextureDescriptor {
+                        label: Some("Static block entity sprites"),
+                        size: wgpu::Extent3d {
+                            width: size,
+                            height: size,
+                            depth_or_array_layers: count,
+                        },
+                        mip_level_count: levels,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        view_formats: &[],
+                    },
+                    &mips,
+                )
+                .create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2Array),
+                    ..Default::default()
+                })
+            }
+            None => sprite_unused.clone(),
+        };
         let sprite_sampler = device.create_sampler(&sprite_sampler_descriptor(1));
         let sprite_nearest = device.create_sampler(&SPRITE_NEAREST);
         let lightmap = device.create_texture(&wgpu::TextureDescriptor {
@@ -3828,6 +3879,7 @@ impl Renderer {
             &lightmap_view,
             &lightmap_sampler,
             &emission_stats.view,
+            &static_entity_view,
         );
         let fluid_sampler = device.create_sampler(&fluid::SAMPLER);
         let fluid_group = terrain_group(
@@ -3840,6 +3892,7 @@ impl Renderer {
             &lightmap_view,
             &lightmap_sampler,
             &emission_stats.view,
+            &static_entity_view,
         );
         let terrain_model_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Native cutout model (unmipped)"),
@@ -3856,6 +3909,7 @@ impl Renderer {
             &lightmap_view,
             &lightmap_sampler,
             &emission_stats.view,
+            &static_entity_view,
         );
         let crosshair_group = terrain_group(
             &device,
@@ -3867,6 +3921,7 @@ impl Renderer {
             &lightmap_view,
             &lightmap_sampler,
             &emission_stats.view,
+            &static_entity_view,
         );
         let mirror_group = terrain_group(
             &device,
@@ -3878,6 +3933,7 @@ impl Renderer {
             &lightmap_view,
             &lightmap_sampler,
             &emission_stats.view,
+            &static_entity_view,
         );
         let index_quads = 1 << 16;
         let indices = Self::quad_indices(&device, index_quads)
@@ -5420,6 +5476,7 @@ impl Renderer {
             sprite_unused,
             sprite_arrays: bound_arrays,
             sprite_views,
+            static_entity_view,
             sprite_views_generation: 0,
             mip_levels,
             mipmaps: mip_levels - 1,
@@ -8360,6 +8417,7 @@ impl Renderer {
             &self.lightmap_view,
             &self.lightmap_sampler,
             &self.emission_stats.view,
+            &self.static_entity_view,
         );
         self.fluid_group = terrain_group(
             &self.device,
@@ -8371,6 +8429,7 @@ impl Renderer {
             &self.lightmap_view,
             &self.lightmap_sampler,
             &self.emission_stats.view,
+            &self.static_entity_view,
         );
         self.terrain_model_group = terrain_group(
             &self.device,
@@ -8382,6 +8441,7 @@ impl Renderer {
             &self.lightmap_view,
             &self.lightmap_sampler,
             &self.emission_stats.view,
+            &self.static_entity_view,
         );
     }
     /// Block sprite layers per array on this device: a sprite's array is its layer over it, its
@@ -10253,7 +10313,8 @@ impl Renderer {
             let tile = self.lods.get_mut(&v.key).expect("visible resident tile");
             let s = tile.drawn_mut();
             if let Some((index_page, index_start)) = s.sorted_indices {
-                if (!s.sort.is_sorted() || distant_sorts < distant_budget)
+                let was_sorted = s.sort.is_sorted();
+                if (!was_sorted || distant_sorts < distant_budget)
                     && let Some(indices) = s.sort.update_lod(
                         camera.to_array(),
                         v.key.origin(),
@@ -10266,7 +10327,9 @@ impl Renderer {
                         index_start * 4,
                         bytemuck::cast_slice(indices),
                     );
-                    distant_sorts += 1;
+                    if was_sorted {
+                        distant_sorts += 1;
+                    }
                 }
                 let (page, first) = s.translucent_at;
                 self.translucent_draws.push((

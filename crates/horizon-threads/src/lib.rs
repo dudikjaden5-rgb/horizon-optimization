@@ -210,25 +210,28 @@ fn workers_for(cores: usize, performance: impl FnOnce() -> Option<usize>) -> usi
 
 #[cfg(target_os = "linux")]
 fn physical_cores() -> Option<usize> {
-    use std::collections::HashSet;
-    let mut seen = HashSet::new();
-    let mut cpu_idx = 0;
-    loop {
-        let base = format!("/sys/devices/system/cpu/cpu{cpu_idx}/topology");
-        let list = std::fs::read_to_string(format!("{base}/core_cpus_list"))
-            .or_else(|_| std::fs::read_to_string(format!("{base}/thread_siblings_list")));
-        match list {
-            Ok(content) => {
-                let trimmed = content.trim();
-                if !trimmed.is_empty() {
-                    seen.insert(trimmed.to_string());
+    static CACHED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        use std::collections::HashSet;
+        let mut seen = HashSet::new();
+        let mut cpu_idx = 0;
+        loop {
+            let base = format!("/sys/devices/system/cpu/cpu{cpu_idx}/topology");
+            let list = std::fs::read_to_string(format!("{base}/core_cpus_list"))
+                .or_else(|_| std::fs::read_to_string(format!("{base}/thread_siblings_list")));
+            match list {
+                Ok(content) => {
+                    let trimmed = content.trim();
+                    if !trimmed.is_empty() {
+                        seen.insert(trimmed.to_string());
+                    }
+                    cpu_idx += 1;
                 }
-                cpu_idx += 1;
+                Err(_) => break,
             }
-            Err(_) => break,
         }
-    }
-    (!seen.is_empty()).then_some(seen.len())
+        (!seen.is_empty()).then_some(seen.len())
+    })
 }
 
 /// The machine's performance cores:
@@ -255,39 +258,42 @@ fn performance_cores() -> Option<usize> {
 
 #[cfg(target_os = "linux")]
 fn performance_cores() -> Option<usize> {
-    // Read max frequencies across CPUs from sysfs
-    let mut max_freq = 0u64;
-    let mut freqs = Vec::new();
-    let mut cpu_idx = 0;
-    loop {
-        let path = format!("/sys/devices/system/cpu/cpu{cpu_idx}/cpufreq/cpuinfo_max_freq");
-        match std::fs::read_to_string(path) {
-            Ok(content) => {
-                if let Ok(freq) = content.trim().parse::<u64>() {
-                    max_freq = max_freq.max(freq);
-                    freqs.push(freq);
+    static CACHED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        // Read max frequencies across CPUs from sysfs
+        let mut max_freq = 0u64;
+        let mut freqs = Vec::new();
+        let mut cpu_idx = 0;
+        loop {
+            let path = format!("/sys/devices/system/cpu/cpu{cpu_idx}/cpufreq/cpuinfo_max_freq");
+            match std::fs::read_to_string(path) {
+                Ok(content) => {
+                    if let Ok(freq) = content.trim().parse::<u64>() {
+                        max_freq = max_freq.max(freq);
+                        freqs.push(freq);
+                    }
+                    cpu_idx += 1;
                 }
-                cpu_idx += 1;
-            }
-            Err(_) => break,
-        }
-    }
-
-    if !freqs.is_empty() {
-        // Check if there is frequency disparity indicating asymmetric cores (hybrid architecture)
-        if let Some(&min_freq) = freqs.iter().min()
-            && min_freq < max_freq
-        {
-            // Count performance cores (within 5% of max frequency)
-            let threshold = max_freq.saturating_sub(max_freq / 20);
-            let p_threads = freqs.iter().filter(|&&f| f >= threshold).count();
-            if p_threads > 0 && p_threads < freqs.len() {
-                return Some(p_threads);
+                Err(_) => break,
             }
         }
-    }
 
-    physical_cores()
+        if !freqs.is_empty() {
+            // Check if there is frequency disparity indicating asymmetric cores (hybrid architecture)
+            if let Some(&min_freq) = freqs.iter().min()
+                && min_freq < max_freq
+            {
+                // Count performance cores (within 5% of max frequency)
+                let threshold = max_freq.saturating_sub(max_freq / 20);
+                let p_threads = freqs.iter().filter(|&&f| f >= threshold).count();
+                if p_threads > 0 && p_threads < freqs.len() {
+                    return Some(p_threads);
+                }
+            }
+        }
+
+        physical_cores()
+    })
 }
 
 #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
