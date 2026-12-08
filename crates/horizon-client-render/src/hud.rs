@@ -2,6 +2,7 @@
 //! textures, and a batch of textured quads in GUI pixels (vanilla's automatic
 //! GUI scale is applied when drawing).
 use crate::{Result, resource_source::ResourceSource};
+use bytemuck::Zeroable;
 use horizon_assets::animation::AnimationMetadata;
 use smallvec::SmallVec;
 use std::{
@@ -1914,8 +1915,13 @@ fn stamp_text_effect(vertices: &mut [HudVertex], effect: crate::font::PageGlyph)
         v.set_font_page(effect.page);
     }
 }
-/// Sutherland-Hodgman against one half plane, interpolating every attribute.
-fn clip_polygon(poly: &[HudVertex], axis: usize, limit: f32, keep_below: bool) -> Vec<HudVertex> {
+/// Sutherland-Hodgman against one half plane, interpolating every attribute on a stack buffer.
+fn clip_polygon(
+    poly: &[HudVertex],
+    axis: usize,
+    limit: f32,
+    keep_below: bool,
+) -> ([HudVertex; 12], usize) {
     let inside = |v: &HudVertex| {
         if keep_below {
             v.pos[axis] < limit
@@ -1938,19 +1944,22 @@ fn clip_polygon(poly: &[HudVertex], axis: usize, limit: f32, keep_below: bool) -
         v.pos[axis] = limit;
         v
     };
-    let mut out = Vec::with_capacity(poly.len() + 2);
+    let mut out = [HudVertex::zeroed(); 12];
+    let mut len = 0usize;
     for i in 0..poly.len() {
         let (a, b) = (&poly[i], &poly[(i + 1) % poly.len()]);
         let (ia, ib) = (inside(a), inside(b));
-        if ia {
-            out.push(*a);
+        if ia && len < out.len() {
+            out[len] = *a;
+            len += 1;
         }
-        if ia != ib {
+        if ia != ib && len < out.len() {
             let t = (limit - a.pos[axis]) / (b.pos[axis] - a.pos[axis]);
-            out.push(lerp(a, b, t));
+            out[len] = lerp(a, b, t);
+            len += 1;
         }
     }
-    out
+    (out, len)
 }
 /// Scale inputs for one view, copied from its owner's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2165,10 +2174,10 @@ pub struct EndPortalFill {
 }
 
 /// `GuiRenderState.findAppropriateNode`: a wholly scissored rectangle is not extracted.
-fn intersects_scissor(q: &[HudVertex; 6], [x0, y0, x1, y1]: [f32; 4]) -> bool {
+fn intersects_scissor(q: &[HudVertex; 4], [x0, y0, x1, y1]: [f32; 4]) -> bool {
     let mut lo = q[0].pos;
     let mut hi = lo;
-    for v in [&q[1], &q[2], &q[5]] {
+    for v in &q[1..] {
         for axis in 0..2 {
             lo[axis] = lo[axis].min(v.pos[axis]);
             hi[axis] = hi[axis].max(v.pos[axis]);
@@ -2180,7 +2189,7 @@ pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
     (a as u32) << 24 | (b as u32) << 16 | (g as u32) << 8 | r as u32
 }
 /// What [`HudBatch::clip_since`] keeps of quad `q` inside `x0, y0, x1, y1`, appended to `out`.
-fn clip_quad(q: [HudVertex; 6], [x0, y0, x1, y1]: [f32; 4], out: &mut Vec<HudVertex>) {
+fn clip_quad(q: [HudVertex; 4], [x0, y0, x1, y1]: [f32; 4], out: &mut Vec<HudVertex>) {
     // A quad wholly inside keeps all of itself. One wholly outside keeps nothing. Only a quad
     // across an edge is cut below.
     let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
@@ -2197,7 +2206,7 @@ fn clip_quad(q: [HudVertex; 6], [x0, y0, x1, y1]: [f32; 4], out: &mut Vec<HudVer
     if hi[0] <= x0 || lo[0] >= x1 || hi[1] <= y0 || lo[1] >= y1 {
         return;
     }
-    let corners = [q[0], q[1], q[2], q[5]];
+    let corners = q;
     let (mut x_lo, mut x_hi) = (f32::INFINITY, f32::NEG_INFINITY);
     let (mut y_lo, mut y_hi) = (f32::INFINITY, f32::NEG_INFINITY);
     for v in &corners {
@@ -2214,21 +2223,23 @@ fn clip_quad(q: [HudVertex; 6], [x0, y0, x1, y1]: [f32; 4], out: &mut Vec<HudVer
         find(x_lo, y_hi),
     );
     let (Some(tl), Some(tr), Some(br), Some(bl)) = rect else {
-        for tri in [[q[0], q[1], q[2]], [q[3], q[4], q[5]]] {
+        for tri in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
             let area = (tri[1].pos[0] - tri[0].pos[0]) * (tri[2].pos[1] - tri[0].pos[1])
                 - (tri[2].pos[0] - tri[0].pos[0]) * (tri[1].pos[1] - tri[0].pos[1]);
             if area == 0.0 {
                 continue;
             }
-            let mut poly = tri.to_vec();
+            let mut poly = [HudVertex::zeroed(); 12];
+            poly[..3].copy_from_slice(&tri);
+            let mut len = 3usize;
             for (axis, limit, keep_below) in
                 [(0, x0, false), (0, x1, true), (1, y0, false), (1, y1, true)]
             {
-                poly = clip_polygon(&poly, axis, limit, keep_below);
+                (poly, len) = clip_polygon(&poly[..len], axis, limit, keep_below);
             }
-            for i in 1..poly.len().saturating_sub(1) {
+            for i in 1..len.saturating_sub(1) {
                 let (a, b, c) = (poly[0], poly[i], poly[i + 1]);
-                out.extend_from_slice(&[a, b, c, a, c, c]);
+                out.extend_from_slice(&[a, b, c, c]);
             }
         }
         return;
@@ -2246,13 +2257,12 @@ fn clip_quad(q: [HudVertex; 6], [x0, y0, x1, y1]: [f32; 4], out: &mut Vec<HudVer
             [t(x, x_lo, x_hi), t(y, y_lo, y_hi)],
         )
     };
-    let c = [
+    out.extend_from_slice(&[
         corner(cx0, cy0),
         corner(cx1, cy0),
         corner(cx1, cy1),
         corner(cx0, cy1),
-    ];
-    out.extend([0, 1, 2, 0, 2, 3].map(|i| c[i]));
+    ]);
 }
 
 impl HudBatch {
@@ -2392,7 +2402,7 @@ impl HudBatch {
 
     /// Emit an expanded Java quad in its original corner order.
     fn core_quad(&mut self, p: [[f32; 2]; 4], uv: [[f32; 2]; 4], color: [u32; 4]) {
-        for i in [0, 1, 2, 0, 2, 3] {
+        for i in 0..4 {
             self.vertices.push(HudVertex {
                 pos: p[i],
                 uv: uv[i],
@@ -2411,7 +2421,7 @@ impl HudBatch {
         )
     }
     pub fn quad(&mut self, p: [[f32; 2]; 4], uv: [[f32; 2]; 4], color: u32) {
-        for i in [0, 1, 2, 0, 2, 3] {
+        for i in 0..4 {
             self.vertices.push(HudVertex {
                 pos: p[i],
                 uv: uv[i],
@@ -2431,7 +2441,7 @@ impl HudBatch {
         glint_uv: [[f32; 2]; 4],
         color: u32,
     ) {
-        for i in [0, 1, 2, 0, 2, 3] {
+        for i in 0..4 {
             self.vertices.push(HudVertex {
                 pos: p[i],
                 uv: uv[i],
@@ -2443,7 +2453,7 @@ impl HudBatch {
         }
     }
     pub fn quad_3d(&mut self, p: [[f32; 3]; 4], uv: [[f32; 2]; 4], color: u32) {
-        for i in [0, 1, 2, 0, 2, 3] {
+        for i in 0..4 {
             self.vertices.push(HudVertex {
                 pos: [p[i][0], p[i][1]],
                 uv: uv[i],
@@ -2487,7 +2497,7 @@ impl HudBatch {
         armor: bool,
     ) {
         let marker = if armor { 4.0 } else { 2.0 };
-        for i in [0, 1, 2, 0, 2, 3] {
+        for i in 0..4 {
             self.vertices.push(HudVertex {
                 pos: [p[i][0], p[i][1]],
                 uv: [uv[i][0] + marker, uv[i][1]],
@@ -2697,15 +2707,15 @@ impl HudBatch {
         // Cut where the quads are. The kept ones move down over what is gone, rather than taking
         // all of them out and putting them back. Only when a cut quad grows past what is still
         // to be read is the rest taken out and put back after it.
-        let count = (self.vertices.len() - start) / 6;
+        let count = (self.vertices.len() - start) / 4;
         let mut moved = Vec::with_capacity(count + 1);
         let mut cut = Vec::new();
         let mut write = start;
         let mut index = 0;
         let mut appending = false;
         while index < count {
-            let read = start + index * 6;
-            let q: [HudVertex; 6] = self.vertices[read..read + 6].try_into().expect("six");
+            let read = start + index * 4;
+            let q: [HudVertex; 4] = self.vertices[read..read + 4].try_into().expect("four");
             moved.push(write as u32);
             index += 1;
             let inside = if scissored(read) {
@@ -2719,27 +2729,27 @@ impl HudBatch {
             };
             if inside {
                 if write != read {
-                    self.vertices.copy_within(read..read + 6, write);
+                    self.vertices.copy_within(read..read + 4, write);
                 }
-                write += 6;
+                write += 4;
                 continue;
             }
             cut.clear();
             clip_quad(q, bounds, &mut cut);
-            if write + cut.len() <= read + 6 {
+            if write + cut.len() <= read + 4 {
                 self.vertices[write..write + cut.len()].copy_from_slice(&cut);
                 write += cut.len();
                 continue;
             }
-            let rest: Vec<[HudVertex; 6]> = self.vertices[read + 6..start + count * 6]
-                .as_chunks::<6>()
+            let rest: Vec<[HudVertex; 4]> = self.vertices[read + 4..start + count * 4]
+                .as_chunks::<4>()
                 .0
                 .to_vec();
             self.vertices.truncate(write);
             self.vertices.extend_from_slice(&cut);
             for (offset, q) in rest.into_iter().enumerate() {
                 moved.push(self.vertices.len() as u32);
-                if scissored(read + (offset + 1) * 6) {
+                if scissored(read + (offset + 1) * 4) {
                     if intersects_scissor(&q, bounds) {
                         self.vertices.extend_from_slice(&q);
                     }
@@ -2754,7 +2764,7 @@ impl HudBatch {
             self.vertices.truncate(write);
         }
         moved.push(self.vertices.len() as u32);
-        let at = |v: u32| moved[((v as usize).saturating_sub(start) / 6).min(moved.len() - 1)];
+        let at = |v: u32| moved[((v as usize).saturating_sub(start) / 4).min(moved.len() - 1)];
         for (range, _) in &mut self.blends[first..] {
             if range.start as usize >= start {
                 *range = at(range.start)..at(range.end);
@@ -2865,7 +2875,7 @@ impl HudBatch {
         }
         let p = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
         let c = [top, top, bottom, bottom];
-        for i in [0, 1, 2, 0, 2, 3] {
+        for i in 0..4 {
             self.vertices.push(HudVertex {
                 pos: p[i],
                 uv,
@@ -3211,13 +3221,11 @@ impl HudBatch {
                         );
                         if let Some(page) = page.filter(|p| p.page != 0) {
                             let vertices = &mut batch.vertices;
-                            let start = vertices.len() - 6;
+                            let start = vertices.len() - 4;
                             let stock = native_rect.unwrap_or(white);
                             for (v, (u, y)) in vertices[start..].iter_mut().zip([
                                 (stock.u0, stock.v0),
                                 (stock.u1, stock.v0),
-                                (stock.u1, stock.v1),
-                                (stock.u0, stock.v0),
                                 (stock.u1, stock.v1),
                                 (stock.u0, stock.v1),
                             ]) {
@@ -3687,6 +3695,8 @@ pub struct HudRenderer {
     uniform: wgpu::Buffer,
     buffer: wgpu::Buffer,
     capacity: u64,
+    index_buffer: wgpu::Buffer,
+    index_quad_capacity: u64,
     format: wgpu::TextureFormat,
     coverage: bool,
     atlas_view: wgpu::TextureView,
@@ -3970,6 +3980,8 @@ impl HudRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let index_quad_capacity = capacity / 4;
+        let index_buffer = build_quad_indices(device, index_quad_capacity);
         Ok(Self {
             pictures: HashMap::new(),
             atlas_texture: None,
@@ -3991,6 +4003,8 @@ impl HudRenderer {
             uniform,
             buffer,
             capacity,
+            index_buffer,
+            index_quad_capacity,
             format,
             coverage,
             atlas_view: view.clone(),
@@ -4176,6 +4190,11 @@ impl HudRenderer {
                 mapped_at_creation: false,
             });
         }
+        let quads = count.div_ceil(4);
+        if quads > self.index_quad_capacity {
+            self.index_quad_capacity = quads.next_power_of_two();
+            self.index_buffer = build_quad_indices(device, self.index_quad_capacity);
+        }
         uploads.buffer(
             encoder,
             &self.buffer,
@@ -4286,6 +4305,7 @@ impl HudRenderer {
             });
             pass.set_bind_group(0, &self.group, &[]);
             pass.set_vertex_buffer(0, self.buffer.slice(..));
+            pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             let mut scissor = None;
             if let Some(clip) = clip {
                 let [x, y, w, h] = clip.map(|v| (v as f32 * self.zoom) as u32);
@@ -4400,17 +4420,35 @@ impl HudRenderer {
                             pass.set_bind_group(0, &self.group, &[]);
                         } else {
                             pass.set_pipeline(pipeline);
-                            pass.draw(part, 0..1);
+                            draw_quads(&mut pass, part);
                         }
                     }
                 } else {
                     pass.set_pipeline(pipeline);
-                    pass.draw(range.clone(), 0..1);
+                    draw_quads(&mut pass, range.clone());
                 }
             }
             at = end;
         }
     }
+}
+
+pub(crate) fn draw_quads(pass: &mut wgpu::RenderPass<'_>, vertices: std::ops::Range<u32>) {
+    pass.draw_indexed((vertices.start / 4 * 6)..(vertices.end / 4 * 6), 0, 0..1);
+}
+
+fn build_quad_indices(device: &wgpu::Device, quads: u64) -> wgpu::Buffer {
+    use wgpu::util::DeviceExt as _;
+    let mut indices = Vec::with_capacity(quads as usize * 6);
+    for q in 0..quads as u32 {
+        let base = q * 4;
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("HUD quad indices"),
+        contents: bytemuck::cast_slice(&indices),
+        usage: wgpu::BufferUsages::INDEX,
+    })
 }
 
 /// The scissor and length of the next pass in an ordered, non-empty run list.
@@ -4719,12 +4757,12 @@ mod tests {
 
     /// `clip_since` as it was: every quad taken out, and what is kept of each put back.
     fn clip_by_copy(batch: &mut HudBatch, start: usize, x0: f32, y0: f32, x1: f32, y1: f32) {
-        let quads: Vec<[HudVertex; 6]> = batch.vertices[start..].as_chunks::<6>().0.to_vec();
+        let quads: Vec<[HudVertex; 4]> = batch.vertices[start..].as_chunks::<4>().0.to_vec();
         batch.vertices.truncate(start);
         let mut moved = Vec::new();
         for q in quads {
             moved.push(batch.vertices.len() as u32);
-            let corners = [q[0], q[1], q[2], q[5]];
+            let corners = q;
             let (mut x_lo, mut x_hi) = (f32::INFINITY, f32::NEG_INFINITY);
             let (mut y_lo, mut y_hi) = (f32::INFINITY, f32::NEG_INFINITY);
             for v in &corners {
@@ -4741,21 +4779,23 @@ mod tests {
                 find(x_lo, y_hi),
             );
             let (Some(tl), Some(tr), Some(br), Some(bl)) = rect else {
-                for tri in [[q[0], q[1], q[2]], [q[3], q[4], q[5]]] {
+                for tri in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
                     let area = (tri[1].pos[0] - tri[0].pos[0]) * (tri[2].pos[1] - tri[0].pos[1])
                         - (tri[2].pos[0] - tri[0].pos[0]) * (tri[1].pos[1] - tri[0].pos[1]);
                     if area == 0.0 {
                         continue;
                     }
-                    let mut poly = tri.to_vec();
+                    let mut poly = [HudVertex::zeroed(); 12];
+                    poly[..3].copy_from_slice(&tri);
+                    let mut len = 3usize;
                     for (axis, limit, keep_below) in
                         [(0, x0, false), (0, x1, true), (1, y0, false), (1, y1, true)]
                     {
-                        poly = clip_polygon(&poly, axis, limit, keep_below);
+                        (poly, len) = clip_polygon(&poly[..len], axis, limit, keep_below);
                     }
-                    for i in 1..poly.len().saturating_sub(1) {
+                    for i in 1..len.saturating_sub(1) {
                         let (a, b, c) = (poly[0], poly[i], poly[i + 1]);
-                        batch.vertices.extend_from_slice(&[a, b, c, a, c, c]);
+                        batch.vertices.extend_from_slice(&[a, b, c, c]);
                     }
                 }
                 continue;
@@ -4773,16 +4813,15 @@ mod tests {
                     [t(x, x_lo, x_hi), t(y, y_lo, y_hi)],
                 )
             };
-            let c = [
+            batch.vertices.extend_from_slice(&[
                 corner(cx0, cy0),
                 corner(cx1, cy0),
                 corner(cx1, cy1),
                 corner(cx0, cy1),
-            ];
-            batch.vertices.extend([0, 1, 2, 0, 2, 3].map(|i| c[i]));
+            ]);
         }
         moved.push(batch.vertices.len() as u32);
-        let at = |v: u32| moved[((v as usize).saturating_sub(start) / 6).min(moved.len() - 1)];
+        let at = |v: u32| moved[((v as usize).saturating_sub(start) / 4).min(moved.len() - 1)];
         for (range, _) in &mut batch.blends {
             if range.start as usize >= start {
                 *range = at(range.start)..at(range.end);
@@ -4810,7 +4849,7 @@ mod tests {
         };
         for case in 0..80 {
             let mut batch = HudBatch::scratch([854, 480]);
-            let start = (next() * 3.0) as usize * 6;
+            let start = (next() * 3.0) as usize * 4;
             for _ in 0..start {
                 batch.vertices.push(vertex(-500.0, -500.0, 1));
             }
@@ -4825,8 +4864,7 @@ mod tests {
                     vertex(x + w, y + h, color),
                     vertex(x, y + h, color),
                 ];
-                let q = [0, 1, 2, 0, 2, 3].map(|k| c[k]);
-                batch.vertices.extend_from_slice(&q);
+                batch.vertices.extend_from_slice(&c);
             }
             let len = batch.vertices.len() as u32;
             batch.blends.push((start as u32..len, Blend::Alpha));
@@ -4854,7 +4892,7 @@ mod tests {
                 batch.quad(corners, uv, color);
                 batch.blend_since(start, blend);
             };
-            // The cut triangle emits 12 vertices. A discarded first quad leaves six slots
+            // The cut triangle emits 8 vertices. A discarded first quad leaves four slots
             // for its growth, otherwise clipping must move the unread quads out of the way.
             if discard_first {
                 draw(outside, 0xff00_00ff, Blend::Picture(1));
@@ -4877,10 +4915,10 @@ mod tests {
                 batch.blends, by_copy.blends,
                 "discard_first={discard_first}"
             );
-            assert_eq!(batch.vertices.len(), 18);
+            assert_eq!(batch.vertices.len(), 12);
             assert_eq!(
                 batch.blends,
-                [(0..12, Blend::Additive), (12..18, Blend::Invert)]
+                [(0..8, Blend::Additive), (8..12, Blend::Invert)]
             );
         }
     }
@@ -4909,7 +4947,7 @@ mod tests {
                     vertex(x + 0.5, y + 0.5),
                     vertex(x, y + 0.5),
                 ];
-                batch.vertices.extend([0, 1, 2, 0, 2, 3].map(|k| c[k]));
+                batch.vertices.extend_from_slice(&c);
             }
             batch
         };
@@ -4949,7 +4987,7 @@ mod tests {
         std::fs::write(std::env::temp_dir().join("hz-measure-hud.txt"), &report).unwrap();
         println!("{report}");
         // Keep the exact workload/output gate independent of host scheduling.
-        assert_eq!(left.vertices.len(), QUADS * 6);
+        assert_eq!(left.vertices.len(), QUADS * 4);
     }
 
     #[test]
@@ -4967,14 +5005,17 @@ mod tests {
         assert!(batch.vertices.iter().all(|v| v.pos[1] <= 4.0));
         let area: f32 = batch
             .vertices
-            .as_chunks::<3>()
+            .as_chunks::<4>()
             .0
             .iter()
-            .map(|t| {
-                ((t[1].pos[0] - t[0].pos[0]) * (t[2].pos[1] - t[0].pos[1])
-                    - (t[2].pos[0] - t[0].pos[0]) * (t[1].pos[1] - t[0].pos[1]))
-                    .abs()
-                    / 2.0
+            .map(|q| {
+                let tri_area = |a: &HudVertex, b: &HudVertex, c: &HudVertex| {
+                    ((b.pos[0] - a.pos[0]) * (c.pos[1] - a.pos[1])
+                        - (c.pos[0] - a.pos[0]) * (b.pos[1] - a.pos[1]))
+                        .abs()
+                        / 2.0
+                };
+                tri_area(&q[0], &q[1], &q[2]) + tri_area(&q[0], &q[2], &q[3])
             })
             .sum();
         // Rows 0..4 of the triangle: 16 * 16 / 2 - 12 * 12 / 2.
@@ -5044,11 +5085,11 @@ mod tests {
         }
         // A clip cutting the sloped face keeps its depth across the cut.
         batch.clip_since(start, 0.0, 0.0, 16.0, 4.0);
-        let sloped: Vec<_> = batch.vertices[6..]
+        let sloped: Vec<_> = batch.vertices[4..]
             .iter()
             .map(|v| (v.pos[1], v.depth))
             .collect();
-        let at = |y: f32| before[6..].iter().find(|v| v.pos[1] == y).unwrap().depth;
+        let at = |y: f32| before[4..].iter().find(|v| v.pos[1] == y).unwrap().depth;
         for (y, depth) in sloped {
             let want = at(2.0) + (at(6.0) - at(2.0)) * (y - 2.0) / 4.0;
             assert!((depth - want).abs() < 1e-6, "y {y}: {depth} vs {want}");
@@ -6393,7 +6434,7 @@ texture=wide",
                 240.0,
                 u32::MAX,
             );
-            assert_eq!(batch.vertices.len(), 6);
+            assert_eq!(batch.vertices.len(), 4);
         }
         let without_mod = HudAtlas::build(&ResourceSource::default()).unwrap();
         assert!(
@@ -6750,7 +6791,7 @@ texture=wide",
         let outline = rgba(1, 2, 3, 128);
         let (advance, front) =
             batch.text_styled_outline_world(&atlas, &text, 10.0, 20.0, u32::MAX, outline);
-        assert_eq!((advance, front, batch.vertices.len()), (10.0, 96, 108));
+        assert_eq!((advance, front, batch.vertices.len()), (10.0, 64, 72));
         assert!(batch.vertices[..front].iter().all(|v| v.color == outline));
         assert!(
             batch.vertices[front..]
@@ -6772,10 +6813,10 @@ texture=wide",
         .into_iter()
         .enumerate()
         {
-            let at = batch.vertices[i * 12].pos;
+            let at = batch.vertices[i * 8].pos;
             let main = batch.vertices[front].pos;
             assert_eq!(at, [main[0] + dx, main[1] + dy]);
-            assert_eq!(batch.vertices[i * 12 + 6].pos[0] - at[0], 4.0);
+            assert_eq!(batch.vertices[i * 8 + 4].pos[0] - at[0], 4.0);
         }
     }
     #[test]
@@ -6813,13 +6854,13 @@ texture=wide",
             },
         );
         batch.text_styled(&atlas, &text, 10.0, 10.0, u32::MAX, false);
-        assert_eq!(batch.vertices.len(), 12);
+        assert_eq!(batch.vertices.len(), 8);
         assert_eq!(batch.vertices[0].color, rgba(0x40, 0x20, 0x10, 0x80));
         batch.vertices.clear();
         batch.text_styled_world(&atlas, &text, 10.0, 10.0, u32::MAX, false);
-        assert_eq!(batch.vertices.len(), 12);
+        assert_eq!(batch.vertices.len(), 8);
         assert_eq!(batch.vertices[0].depth, 0.0);
-        assert_eq!(batch.vertices[6].depth, 0.03);
+        assert_eq!(batch.vertices[4].depth, 0.03);
         batch.vertices.clear();
         let no_shadow = crate::text::Text::styled(
             "a",
@@ -6829,7 +6870,7 @@ texture=wide",
             },
         );
         batch.text_styled(&atlas, &no_shadow, 10.0, 10.0, u32::MAX, true);
-        assert_eq!(batch.vertices.len(), 6);
+        assert_eq!(batch.vertices.len(), 4);
         batch.vertices.clear();
         let gradient = crate::component::to_text(
             &serde_json::json!({
@@ -6843,7 +6884,7 @@ texture=wide",
         );
         batch.text_styled(&atlas, &gradient, 10.0, 10.0, u32::MAX, false);
         assert_eq!(batch.vertices[0].color, rgba(255, 0, 0, 255));
-        assert_eq!(batch.vertices[6].color, rgba(0, 0, 255, 255));
+        assert_eq!(batch.vertices[4].color, rgba(0, 0, 255, 255));
     }
 
     #[test]
@@ -6864,7 +6905,7 @@ texture=wide",
             batch.text_styled(&atlas, &text, 10.0, 10.0, u32::MAX, false),
             8.0
         );
-        assert_eq!(batch.vertices.len(), 12); // face and hat, six vertices each
+        assert_eq!(batch.vertices.len(), 8); // face and hat, four vertices each
         assert_eq!(batch.inline_profiles.len(), 1);
         atlas.set_object_skin("name:elyapluggin".into(), "entity/player/wide/steve".into());
         let named = crate::component::to_text(
@@ -6877,11 +6918,11 @@ texture=wide",
         assert_eq!(batch.vertices[0].uv[0], skin.u0 + (skin.u1 - skin.u0) / 8.0);
         batch.vertices.clear();
         batch.text_styled(&atlas, &named, 10.0, 10.0, u32::MAX, true);
-        assert_eq!(batch.vertices.len(), 24); // shadow and front, each with face and hat
+        assert_eq!(batch.vertices.len(), 16); // shadow and front, each with face and hat
         assert_eq!(batch.vertices[0].pos, [11.0, 10.0]);
         assert_eq!(batch.vertices[0].color, rgba(63, 63, 63, 255));
-        assert_eq!(batch.vertices[12].pos, [10.0, 9.0]);
-        assert_eq!(batch.vertices[12].color, u32::MAX);
+        assert_eq!(batch.vertices[8].pos, [10.0, 9.0]);
+        assert_eq!(batch.vertices[8].color, u32::MAX);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -6903,9 +6944,9 @@ texture=wide",
         let mut batch = HudBatch::scratch([320, 240]);
         let width = batch.text_styled(&atlas, &text, 10.0, 10.0, u32::MAX, false);
         assert_eq!(width, atlas.font.glyph('a').advance + 8.0);
-        assert_eq!(batch.vertices.len(), 12); // glyph and one sprite
+        assert_eq!(batch.vertices.len(), 8); // glyph and one sprite
         let sprite = atlas.sprites["item/porkchop"];
-        assert_eq!(batch.vertices[6].uv, [sprite.u0, sprite.v0]);
+        assert_eq!(batch.vertices[4].uv, [sprite.u0, sprite.v0]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -6946,7 +6987,7 @@ texture=wide",
         // Each quad's box: x0, y0, x1, y1.
         let boxes: Vec<[f32; 4]> = batch
             .vertices
-            .as_chunks::<6>()
+            .as_chunks::<4>()
             .0
             .iter()
             .map(|q| [q[0].pos[0], q[0].pos[1], q[2].pos[0], q[2].pos[1]])
@@ -6967,7 +7008,7 @@ texture=wide",
         }
         assert_eq!(boxes.len(), 1 + expected.len());
         // The background first: a pixel round the advances, 10 pixels tall.
-        assert_eq!(behind, 6);
+        assert_eq!(behind, 4);
         assert_eq!(boxes[0], [x - 1.0, -1.0, x + 15.0, 9.0]);
     }
 
@@ -7004,11 +7045,11 @@ texture=wide",
         let mut batch = HudBatch::scratch([320, 240]);
         hud_layout::paint(&mut batch, &atlas, &draws);
         // Both the background and the 18x18 effect icon must reach the batch.
-        assert_eq!(batch.vertices.len(), 12);
+        assert_eq!(batch.vertices.len(), 8);
         let rect = atlas.sprites["mob_effect/levitation"];
-        assert_eq!(batch.vertices[6].pos, [298.0, 30.0]);
-        assert_eq!(batch.vertices[6].uv, [rect.u0, rect.v0]);
-        assert_eq!(batch.vertices[8].uv, [rect.u1, rect.v1]);
+        assert_eq!(batch.vertices[4].pos, [298.0, 30.0]);
+        assert_eq!(batch.vertices[4].uv, [rect.u0, rect.v0]);
+        assert_eq!(batch.vertices[6].uv, [rect.u1, rect.v1]);
 
         let panels = {
             let space = crate::inventory_effects::EffectsSpace {
@@ -7037,10 +7078,10 @@ texture=wide",
                 ("∞".to_owned(), u32::MAX)
             ]
         );
-        assert_eq!(batch.vertices.len(), 24);
-        assert_eq!(batch.vertices[18].pos, [257.0, 44.0]);
-        assert_eq!(batch.vertices[18].uv, [rect.u0, rect.v0]);
-        assert_eq!(batch.vertices[20].uv, [rect.u1, rect.v1]);
+        assert_eq!(batch.vertices.len(), 16);
+        assert_eq!(batch.vertices[12].pos, [257.0, 44.0]);
+        assert_eq!(batch.vertices[12].uv, [rect.u0, rect.v0]);
+        assert_eq!(batch.vertices[14].uv, [rect.u1, rect.v1]);
 
         // Wide panels retain the four-pixel border instead of stretching it.
         let panels = {
@@ -7093,10 +7134,10 @@ texture=wide",
         assert_eq!(
             batch.runs(),
             vec![
-                (0..6, Blend::Alpha),
-                (6..12, Blend::Depth([2, 4, 6, 8])),
-                (12..18, Blend::Depth([2, 4, 6, 8])),
-                (18..24, Blend::Alpha),
+                (0..4, Blend::Alpha),
+                (4..8, Blend::Depth([2, 4, 6, 8])),
+                (8..12, Blend::Depth([2, 4, 6, 8])),
+                (12..16, Blend::Alpha),
             ]
         );
         assert!(
@@ -7122,16 +7163,16 @@ texture=wide",
             batch.quad_3d(face(z), uv, u32::MAX);
         }
         batch.depth_overlays_since(
-            6,
-            12,
+            4,
+            8,
             clip,
-            [(18, Tested), (24, Tested), (30, ThroughWalls), (36, Tested)],
+            [(12, Tested), (16, Tested), (20, ThroughWalls), (24, Tested)],
         );
         // An adjacent overlay-only scene starts clean even with the same
         // scissor and the tested mode on both sides of the boundary.
         batch.quad_3d(face(-f32::MAX), uv, u32::MAX);
         batch.quad_3d(face(f32::MAX), uv, u32::MAX);
-        batch.depth_overlays_since(36, 36, clip, [(42, Tested), (48, ThroughWalls)]);
+        batch.depth_overlays_since(24, 24, clip, [(28, Tested), (32, ThroughWalls)]);
         batch.quad([[0.0; 2]; 4], uv, u32::MAX);
 
         let scene = |pass, overlay| Blend::DepthScene {
@@ -7143,14 +7184,14 @@ texture=wide",
         assert_eq!(
             runs,
             [
-                (0..6, Blend::Alpha),
-                (6..12, scene(0, None)),
-                (12..24, scene(0, Some(Tested))),
-                (24..30, scene(0, Some(ThroughWalls))),
-                (30..36, scene(0, Some(Tested))),
-                (36..42, scene(1, Some(Tested))),
-                (42..48, scene(1, Some(ThroughWalls))),
-                (48..54, Blend::Alpha),
+                (0..4, Blend::Alpha),
+                (4..8, scene(0, None)),
+                (8..16, scene(0, Some(Tested))),
+                (16..20, scene(0, Some(ThroughWalls))),
+                (20..24, scene(0, Some(Tested))),
+                (24..28, scene(1, Some(Tested))),
+                (28..32, scene(1, Some(ThroughWalls))),
+                (32..36, Blend::Alpha),
             ]
         );
         assert_eq!(hud_pass_runs(&runs), (None, 1));
@@ -7159,13 +7200,13 @@ texture=wide",
         assert_eq!(hud_pass_runs(&runs[7..]), (None, 1));
         // The overlays don't widen the base scene's range: those behind it clamp to the
         // far plane, those in front to the near one.
-        assert_eq!(batch.vertices[6].depth, 0.0);
-        assert_eq!(batch.vertices[12].depth, batch.vertices[6].depth);
-        assert_eq!(batch.vertices[18].depth, 1.0);
-        assert_eq!(batch.vertices[24].depth, 0.0);
-        assert_eq!(batch.vertices[30].depth, 0.0);
-        assert_eq!(batch.vertices[36].depth, 0.5);
-        assert_eq!(batch.vertices[42].depth, 0.0);
+        assert_eq!(batch.vertices[4].depth, 0.0);
+        assert_eq!(batch.vertices[8].depth, batch.vertices[4].depth);
+        assert_eq!(batch.vertices[12].depth, 1.0);
+        assert_eq!(batch.vertices[16].depth, 0.0);
+        assert_eq!(batch.vertices[20].depth, 0.0);
+        assert_eq!(batch.vertices[24].depth, 0.5);
+        assert_eq!(batch.vertices[28].depth, 0.0);
     }
 
     #[test]
@@ -7186,16 +7227,16 @@ texture=wide",
             batch.quad_3d(face(1.0), [[0.0; 2]; 4], u32::MAX);
             batch.depth_overlays_since(
                 start,
-                start + 6,
+                start + 4,
                 clip,
-                [(start + 12, OverlayDepth::Tested)],
+                [(start + 8, OverlayDepth::Tested)],
             );
         }
         batch.clip_since(0, 0.0, 0.0, 4.0, 4.0);
 
         let runs = batch.runs();
         assert_eq!(runs.len(), 2);
-        assert_eq!(batch.vertices.len(), 12);
+        assert_eq!(batch.vertices.len(), 8);
         let scissor = Some([0, 0, 10, 10]);
         assert_eq!(hud_pass_runs(&runs), (scissor, 1));
         assert_eq!(hud_pass_runs(&runs[1..]), (scissor, 1));
@@ -7217,25 +7258,25 @@ texture=wide",
         assert_eq!(
             batch.runs(),
             vec![
-                (0..12, Blend::Depth([2, 4, 6, 8])),
-                (12..24, Blend::DepthGlint([2, 4, 6, 8])),
+                (0..8, Blend::Depth([2, 4, 6, 8])),
+                (8..16, Blend::DepthGlint([2, 4, 6, 8])),
             ]
         );
         // The glint shares its face's depth, normalised with the model's.
-        assert_eq!(batch.vertices[12].depth, batch.vertices[6].depth);
-        assert_eq!(batch.vertices[18].depth, batch.vertices[0].depth);
+        assert_eq!(batch.vertices[8].depth, batch.vertices[4].depth);
+        assert_eq!(batch.vertices[12].depth, batch.vertices[0].depth);
         // The shader picks the armour glint by u >= 4, the item's by u >= 2,
         // and masks by the atlas UV under the marker.
-        assert_eq!(batch.vertices[12].uv, [4.25, 0.5]);
-        assert_eq!(batch.vertices[12].glint_uv, [7.0, 8.0]);
-        assert_eq!(batch.vertices[18].uv, [2.25, 0.5]);
+        assert_eq!(batch.vertices[8].uv, [4.25, 0.5]);
+        assert_eq!(batch.vertices[8].glint_uv, [7.0, 8.0]);
+        assert_eq!(batch.vertices[12].uv, [2.25, 0.5]);
         // A model with no glint keeps a single depth run.
         let start = batch.vertices.len();
         batch.quad_3d(face(1.0), uv, u32::MAX);
         batch.depth_glint_since(start, batch.vertices.len(), [1.0, 2.0, 4.0, 6.0]);
         assert_eq!(
             batch.runs().last(),
-            Some(&(24..30, Blend::Depth([2, 4, 6, 8])))
+            Some(&(16..20, Blend::Depth([2, 4, 6, 8])))
         );
     }
 
@@ -7268,15 +7309,15 @@ texture=wide",
         quad(&mut batch);
         assert_eq!(
             batch.blends,
-            vec![(6..18, Blend::Invert), (18..24, Blend::Additive)]
+            vec![(4..12, Blend::Invert), (12..16, Blend::Additive)]
         );
         assert_eq!(
             batch.runs(),
             vec![
-                (0..6, Blend::Alpha),
-                (6..18, Blend::Invert),
-                (18..24, Blend::Additive),
-                (24..30, Blend::Alpha)
+                (0..4, Blend::Alpha),
+                (4..12, Blend::Invert),
+                (12..16, Blend::Additive),
+                (16..20, Blend::Alpha)
             ]
         );
     }

@@ -1427,7 +1427,7 @@ mod scissor_tests {
     fn quads(batch: &HudBatch) -> Vec<[f32; 4]> {
         batch
             .vertices
-            .as_chunks::<6>()
+            .as_chunks::<4>()
             .0
             .iter()
             .map(|q| {

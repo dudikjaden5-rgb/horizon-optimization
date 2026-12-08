@@ -417,7 +417,9 @@ enum Provider {
 /// One font (`FontSet`): its providers and the glyphs resolved so far.
 struct FontSet {
     providers: Vec<Provider>,
-    /// Every char drawn looks up here, so the hasher is Fx, not SipHash.
+    /// Fast path for ASCII characters (avoids FxHashMap lookup on every glyph).
+    ascii: Box<[Option<Glyph>; 128]>,
+    /// Every non-ASCII char drawn looks up here, so the hasher is Fx, not SipHash.
     glyphs: crate::fast_hash::FxHashMap<char, Glyph>,
     /// `SelectedGlyphs.nonFishy` of the characters whose first glyph has a fishy advance (the
     /// others use `glyphs`): what obfuscated text draws.
@@ -1484,6 +1486,7 @@ impl Font {
     fn load_set(&self, id: &str, pixels: &[u8]) -> FontSet {
         FontSet {
             providers: self.load_providers(id, &self.sheets, pixels),
+            ascii: Box::new([None; 128]),
             glyphs: Default::default(),
             non_fishy: Default::default(),
             by_width: None,
@@ -1549,6 +1552,7 @@ impl Font {
     fn reset_native_cache(&self) {
         let mut cache = self.cache.borrow_mut();
         for (_, set) in &mut cache.sets {
+            set.ascii.fill(None);
             set.glyphs.clear();
             set.non_fishy.clear();
             set.by_width = None;
@@ -1698,6 +1702,23 @@ impl Font {
         let Some((_, set)) = sets.iter_mut().find(|(k, _)| k == id) else {
             return self.missing;
         };
+        self.glyph_in_set(set, region, strips, unihex, c)
+    }
+
+    #[inline]
+    fn glyph_in_set(
+        &self,
+        set: &mut FontSet,
+        region: &mut Region,
+        strips: &mut StripCache,
+        unihex: &mut HashMap<UnihexKey, Arc<HexTable>>,
+        c: char,
+    ) -> Glyph {
+        if c.is_ascii()
+            && let Some(g) = set.ascii[c as usize]
+        {
+            return g;
+        }
         if let Some(g) = set.glyphs.get(&c) {
             return *g;
         }
@@ -1711,7 +1732,11 @@ impl Font {
             return self.missing;
         }
         let glyph = found.unwrap_or(self.missing);
-        set.glyphs.insert(c, glyph);
+        if c.is_ascii() {
+            set.ascii[c as usize] = Some(glyph);
+        } else {
+            set.glyphs.insert(c, glyph);
+        }
         glyph
     }
     /// `FontSet.getRandomGlyph`'s `SelectedGlyphs.nonFishy`: the glyph of the first provider whose
@@ -2011,11 +2036,53 @@ impl Font {
                 .sum::<f32>()
                 .ceil();
         }
-        crate::bidi::visual_str(s)
+        let visual = crate::bidi::visual_str(s);
+        let mut cache = self.cache.borrow_mut();
+        let Cache {
+            sets,
+            region,
+            strips,
+            unihex,
+            ..
+        } = &mut *cache;
+        let Some((_, set)) = sets.iter_mut().find(|(k, _)| k == DEFAULT) else {
+            return (visual.chars().count() as f32 * self.missing.advance).ceil();
+        };
+        visual
             .chars()
-            .map(|c| self.glyph_metric(DEFAULT, c).advance)
+            .map(|c| self.glyph_in_set(set, region, strips, unihex, c).advance)
             .sum::<f32>()
             .ceil()
+    }
+    fn width_text_native(&self, t: &Text) -> f32 {
+        let mut cache = self.cache.borrow_mut();
+        let Cache {
+            sets,
+            region,
+            strips,
+            unihex,
+            ..
+        } = &mut *cache;
+        let mut total = 0.0f32;
+        let mut last_id: Option<&str> = None;
+        let mut last_idx: Option<usize> = None;
+        for (c, style) in t.chars() {
+            if c == '\u{fffc}' && style.inline_object.is_some() {
+                total += 8.0;
+                continue;
+            }
+            let id = style.font.as_deref().unwrap_or(DEFAULT);
+            if last_id != Some(id) {
+                last_id = Some(id);
+                last_idx = sets.iter().position(|(k, _)| k == id);
+            }
+            let g = match last_idx {
+                Some(idx) => self.glyph_in_set(&mut sets[idx].1, region, strips, unihex, c),
+                None => self.missing,
+            };
+            total += g.advance + if style.is_bold() { g.offset } else { 0.0 };
+        }
+        total.ceil()
     }
     /// Font.width of a component: `§` codes in the spans are formatting,
     /// not glyphs. Right-to-left text is measured as it is drawn, shaped.
@@ -2028,21 +2095,22 @@ impl Font {
                 .sum::<f32>()
                 .ceil();
         }
-        crate::bidi::visual(&t)
-            .chars()
-            .map(|(c, s)| self.advance(c, s))
-            .sum::<f32>()
-            .ceil()
+        let visual = crate::bidi::visual(&t);
+        self.width_text_native(&visual)
     }
     /// `Font.width(FormattedCharSequence)` of a sequence a component built
     /// with `FormattedCharSequence.forward`: every character is a glyph, a
     /// `§` included (`StringDecomposer.iterate`, not `iterateFormatted`).
     pub fn width_drawn(&self, t: &Text) -> f32 {
-        crate::bidi::visual(t)
-            .chars()
-            .map(|(c, s)| self.advance(c, s))
-            .sum::<f32>()
-            .ceil()
+        let visual = crate::bidi::visual(t);
+        if self.uses_gui_page_metrics() {
+            return visual
+                .chars()
+                .map(|(c, s)| self.advance(c, s))
+                .sum::<f32>()
+                .ceil();
+        }
+        self.width_text_native(&visual)
     }
     /// `StringSplitter.splitLines`: each line and whether it continues a
     /// wrapped one. A line breaks at a `\n`, or once a character overflows

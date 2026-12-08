@@ -438,7 +438,7 @@ impl CitGlintPass {
         if let Some(pipeline) = self.pipelines.get(usize::from(blend)) {
             pass.set_pipeline(pipeline.get(coverage));
             pass.set_bind_group(1, &self.group, &[]);
-            pass.draw(vertices, 0..1);
+            super::draw_quads(pass, vertices);
         }
     }
 }

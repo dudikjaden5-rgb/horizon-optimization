@@ -1714,15 +1714,15 @@ mod tests {
         assert!(batch.vertices.is_empty());
 
         paint(&mut batch, &atlas, &draws);
-        // 3 sprites + 1 fill = 4 quads = 24 vertices.
-        assert_eq!(batch.vertices.len(), 24);
+        // 3 sprites + 1 fill = 4 quads = 16 vertices.
+        assert_eq!(batch.vertices.len(), 16);
         // Cumulative translation of the 6 pushes is (21, 27).
         assert_eq!(batch.vertices[0].pos, [21.0, 27.0]);
-        assert_eq!(batch.vertices[6].pos, [31.0, 27.0]);
-        assert_eq!(batch.vertices[12].pos, [41.0, 27.0]);
+        assert_eq!(batch.vertices[4].pos, [31.0, 27.0]);
+        assert_eq!(batch.vertices[8].pos, [41.0, 27.0]);
         // After 6 pops, pose returns to identity.
-        assert_eq!(batch.vertices[18].pos, [0.0, 0.0]);
-        assert_eq!(batch.vertices[18].color, abgr(0xFF11_2233));
+        assert_eq!(batch.vertices[12].pos, [0.0, 0.0]);
+        assert_eq!(batch.vertices[12].color, abgr(0xFF11_2233));
 
         // Second paint into a fresh batch produces bit-identical vertices.
         let mut expected = HudBatch::scratch([854, 480]);

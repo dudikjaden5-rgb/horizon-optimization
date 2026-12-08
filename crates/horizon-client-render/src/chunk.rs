@@ -781,6 +781,12 @@ impl Section {
     pub fn unpack(&self, out: &mut [u32; 4096]) {
         self.blocks.unpack(out);
     }
+    /// All 4,096 block states unpacked directly into a strided buffer.
+    #[inline]
+    pub fn unpack_strided(&self, out: &mut [u32], start: usize, row_stride: usize, layer_stride: usize) {
+        self.blocks
+            .unpack_strided(out, start, row_stride, layer_stride);
+    }
     /// The block states of a whole section at once.
     pub fn from_blocks(values: &[u32; 4096]) -> PalettedContainer {
         PalettedContainer::from_values(block_strategy(), values)

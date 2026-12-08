@@ -728,7 +728,8 @@ impl NativeMaterial {
             Self::pipelines(device, terrain, (stage, source), group, flags, linear)
         };
         let limits = device.limits();
-        if let Some(why) = (kept.as_ref()).and_then(|k| k.over(frame, &terrain_entries(), &limits))
+        if let Some(why) =
+            (kept.as_ref()).and_then(|k| k.over(frame, &horizon_terrain_entries(), &limits))
         {
             return Err(format!("{}: {why}", stage.file));
         }
@@ -746,7 +747,7 @@ impl NativeMaterial {
         let scene = stage.scene_source.as_deref().and_then(|source| {
             let traced = TraceShape::of(shape, stage.traces_entities(), None);
             let reads = (stage.traces_looks(), stage.traces_lights());
-            let terrain = (&terrain_entries()[..], &traced, reads);
+            let terrain = (&horizon_terrain_entries()[..], &traced, reads);
             let own = kept.as_ref().map_or(&[][..], |k| &k.entries);
             TerrainTrace::new(device, frame, terrain, own, |group| build(source, group))
         });

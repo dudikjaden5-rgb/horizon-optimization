@@ -34,7 +34,7 @@ fn the_top_colour_is_on_the_top_edge_and_the_bottom_colour_on_the_bottom_edge() 
     let (top, bottom) = (0x00FF_0000, 0xFF00_00FF);
     paint(&mut batch, &atlas, &[gradient(10, 20, 30, 28, top, bottom)]);
     let drawn = vertices(&batch);
-    assert_eq!(drawn.len(), 6);
+    assert_eq!(drawn.len(), 4);
     for (pos, color) in drawn {
         assert!(pos[0] == 10.0 || pos[0] == 30.0, "{pos:?}");
         match pos[1] {
@@ -62,8 +62,6 @@ fn both_inverted_axes_keep_the_first_colour_on_the_lower_edge() {
         [
             ([10.0, 20.0], 0xFF66_5544),
             ([30.0, 20.0], 0xFF66_5544),
-            ([30.0, 28.0], 0x8033_2211),
-            ([10.0, 20.0], 0xFF66_5544),
             ([30.0, 28.0], 0x8033_2211),
             ([10.0, 28.0], 0x8033_2211),
         ]
@@ -137,8 +135,8 @@ fn the_current_pose_moves_and_scales_the_gradient_and_pop_restores_it() {
         ],
     );
     let drawn = vertices(&batch);
-    assert_eq!(drawn.len(), 12);
-    for (pos, color) in &drawn[..6] {
+    assert_eq!(drawn.len(), 8);
+    for (pos, color) in &drawn[..4] {
         assert!(pos[0] == 102.0 || pos[0] == 108.0, "{pos:?}");
         match pos[1] {
             56.0 => assert_eq!(*color, abgr(top)),
@@ -146,7 +144,7 @@ fn the_current_pose_moves_and_scales_the_gradient_and_pop_restores_it() {
             y => panic!("posed vertex off the rectangle at y {y}"),
         }
     }
-    for (pos, _) in &drawn[6..] {
+    for (pos, _) in &drawn[4..] {
         assert!(pos[0] == 1.0 || pos[0] == 4.0, "{pos:?}");
         assert!(pos[1] == 2.0 || pos[1] == 6.0, "{pos:?}");
     }

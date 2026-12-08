@@ -616,6 +616,9 @@ pub struct SectionMesh {
     /// The tint of each solid quad as the mesher multiplied it (`packed::UNKNOWN_TINT` where
     /// it does not say), for `packed`; dropped once that is made.
     pub(crate) solid_tints: Vec<u32>,
+    /// Pre-tint 4 gray bytes packed per solid quad (when `(solid_tints[i] & packed::HAS_GRAYS_BIT) != 0`),
+    /// avoiding the tint multiply-then-divide roundtrip in `packed::layout_into_with_greedy_and_grays`.
+    pub(crate) solid_grays: Vec<u32>,
     /// Per-quad `[size_u, size_w]` dimensions for greedy-merged solid quads; empty when no
     /// quads were merged, and dropped once `sort_solid` finishes.
     pub(crate) solid_greedy: Vec<[u8; 2]>,
@@ -652,6 +655,7 @@ impl Default for SectionMesh {
             meshlets: Vec::new(),
             packed_far: false,
             solid_tints: Vec::new(),
+            solid_grays: Vec::new(),
             solid_greedy: Vec::new(),
             visibility: ALL_VISIBLE,
             block_entities: Vec::new(),
@@ -696,6 +700,7 @@ impl SectionMesh {
         self.meshlets.clear();
         self.packed_far = false;
         self.solid_tints.clear();
+        self.solid_grays.clear();
         self.solid_greedy.clear();
         self.block_entities.clear();
         self.lights.clear();
@@ -715,6 +720,7 @@ impl SectionMesh {
             + self.packed.capacity() * std::mem::size_of::<[u32; 6]>()
             + self.meshlets.capacity() * std::mem::size_of::<meshlet::MeshletDesc>()
             + self.solid_tints.capacity() * std::mem::size_of::<u32>()
+            + self.solid_grays.capacity() * std::mem::size_of::<u32>()
             + self.block_entities.capacity() * std::mem::size_of::<([i32; 3], u32)>()
             + self.lights.capacity() * std::mem::size_of::<([i32; 3], u32)>()
             + self.sprite_layers.capacity() * std::mem::size_of::<u16>()
@@ -727,9 +733,13 @@ impl SectionMesh {
         if !self.solid_tints.is_empty() || !self.solid_greedy.is_empty() {
             self.solid_tints.resize(quads, packed::UNKNOWN_TINT);
         }
-        self.sides = sides::sort_sourced_with_greedy(
+        if !self.solid_grays.is_empty() {
+            self.solid_grays.resize(quads, 0);
+        }
+        self.sides = sides::sort_sourced_with_greedy_and_grays(
             &mut self.solid,
             &mut self.solid_tints,
+            &mut self.solid_grays,
             &mut self.solid_sources,
             &mut self.solid_looks,
             &mut self.solid_greedy,
@@ -737,15 +747,17 @@ impl SectionMesh {
         self.packed.clear();
         self.packed_far = false;
         if packed::packing() && quads > 0 && self.solid_tints.len() == quads {
-            packed::layout_into_with_greedy(
+            packed::layout_into_with_greedy_and_grays(
                 &self.solid,
                 &self.solid_tints,
+                &self.solid_grays,
                 &self.solid_greedy,
                 &mut self.packed,
             );
         }
         self.solid_greedy.clear();
         self.solid_tints.clear();
+        self.solid_grays.clear();
         self.meshlets.clear();
         let solid_bounds = if meshlet::packing_meshlets() && quads > 0 {
             meshlet::build_section_meshlets_with_bounds(
@@ -784,6 +796,7 @@ impl SectionMesh {
     /// compact layout immediately after.
     pub fn sort_solid_for_lod(&mut self) {
         self.solid_tints.clear();
+        self.solid_grays.clear();
         self.sides = sides::sort_sourced(
             &mut self.solid,
             &mut self.solid_tints,
@@ -804,6 +817,7 @@ impl SectionMesh {
             return;
         }
         let has_tints = self.solid_tints.len() == quads_len;
+        let has_grays = self.solid_grays.len() == quads_len;
         let has_sources = !self.solid_sources.is_empty();
         if has_sources {
             self.solid_sources.resize(quads_len, TerrainSource::default());
@@ -818,9 +832,91 @@ impl SectionMesh {
             uv_key: u8,
         }
 
+        // Mark any (slice_id, u, w) cell occupied by more than one coplanar unit quad
+        // (including non-opaque overlay faces such as biome-tinted grass block sides)
+        // so overlay pairs stay bit-identical 1x1 and never z-fight with a merged base.
+        let mut seen_once = [[0u64; 4]; 102];
+        let mut has_overlap = [[0u64; 4]; 102];
+        let quads = self.solid.as_chunks::<4>().0;
+        for q in quads {
+            let mut p = [[0u32; 3]; 4];
+            let mut ok = true;
+            for (dst, v) in p.iter_mut().zip(q) {
+                for (c, &x) in dst.iter_mut().zip(&v.pos) {
+                    if !(0.0..=16.0).contains(&x) {
+                        ok = false;
+                        break;
+                    }
+                    let n = x as u32;
+                    if x.to_bits() != (n as f32).to_bits() {
+                        ok = false;
+                        break;
+                    }
+                    *c = n;
+                }
+                if !ok {
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let axis = if p[1][0] == p[0][0] && p[2][0] == p[0][0] && p[3][0] == p[0][0] {
+                0usize
+            } else if p[1][1] == p[0][1] && p[2][1] == p[0][1] && p[3][1] == p[0][1] {
+                1usize
+            } else if p[1][2] == p[0][2] && p[2][2] == p[0][2] && p[3][2] == p[0][2] {
+                2usize
+            } else {
+                continue;
+            };
+            let (u_axis, w_axis) = ((axis + 1) % 3, (axis + 2) % 3);
+            let lo_u = p[0][u_axis].min(p[1][u_axis]).min(p[2][u_axis]).min(p[3][u_axis]);
+            let lo_w = p[0][w_axis].min(p[1][w_axis]).min(p[2][w_axis]).min(p[3][w_axis]);
+            if lo_u > 15 || lo_w > 15 {
+                continue;
+            }
+            let mut steps = [0u32; 4];
+            for (c, step) in steps.iter_mut().enumerate() {
+                let du = p[c][u_axis] - lo_u;
+                let dw = p[c][w_axis] - lo_w;
+                if (du | dw) > 1 {
+                    ok = false;
+                    break;
+                }
+                *step = (dw << 1) | (du ^ dw);
+            }
+            if !ok {
+                continue;
+            }
+            let start = steps[0];
+            let dir = if steps[1] == ((start + 1) & 3)
+                && steps[2] == ((start + 2) & 3)
+                && steps[3] == ((start + 3) & 3)
+            {
+                0usize
+            } else if steps[1] == ((start + 3) & 3)
+                && steps[2] == ((start + 2) & 3)
+                && steps[3] == ((start + 1) & 3)
+            {
+                1usize
+            } else {
+                continue;
+            };
+            let plane = p[0][axis] as usize;
+            let slice_id = (axis * 2 + dir) * 17 + plane;
+            let cell = (lo_w as usize) * 16 + (lo_u as usize);
+            let word = cell >> 6;
+            let bit = 1u64 << (cell & 63);
+            if (seen_once[slice_id][word] & bit) != 0 {
+                has_overlap[slice_id][word] |= bit;
+            } else {
+                seen_once[slice_id][word] |= bit;
+            }
+        }
+
         // Group eligible 1x1 unit-grid opaque faces by (dir6 * 17 + plane) in 0..102.
         let mut entries: Vec<(u8, u32, u8, u8, MergeKey)> = Vec::new();
-        let quads = self.solid.as_chunks::<4>().0;
         for (idx, q) in quads.iter().enumerate() {
             let layer = q[0].layer;
             if (layer & OPAQUE_LAYER) == 0 {
@@ -938,13 +1034,22 @@ impl SectionMesh {
             };
             let plane = p[0][axis] as u8;
             let slice_id = ((axis * 2 + usize::from(dir)) * 17 + usize::from(plane)) as u8;
+            let cell = (lo_w as usize) * 16 + (lo_u as usize);
+            if (has_overlap[usize::from(slice_id)][cell >> 6] & (1u64 << (cell & 63))) != 0 {
+                continue;
+            }
             let uv_key = ((start as u8) << 4)
                 | (dir << 3)
                 | (u8::from(swapped) << 2)
                 | (u8::from(c00[0] != 0) << 1)
                 | u8::from(c00[1] != 0);
             let tint = if has_tints {
-                self.solid_tints[idx]
+                let t = self.solid_tints[idx];
+                if t == packed::UNKNOWN_TINT {
+                    t
+                } else {
+                    t & packed::WHITE
+                }
             } else {
                 packed::UNKNOWN_TINT
             };
@@ -1071,6 +1176,9 @@ impl SectionMesh {
                 if has_tints {
                     self.solid_tints[write] = self.solid_tints[read];
                 }
+                if has_grays {
+                    self.solid_grays[write] = self.solid_grays[read];
+                }
                 if has_sources {
                     self.solid_sources[write] = self.solid_sources[read];
                 }
@@ -1081,6 +1189,9 @@ impl SectionMesh {
         self.solid.truncate(write * 4);
         if has_tints {
             self.solid_tints.truncate(write);
+        }
+        if has_grays {
+            self.solid_grays.truncate(write);
         }
         if has_sources {
             self.solid_sources.truncate(write);
@@ -1994,21 +2105,28 @@ impl Padded {
         pad.fill(region, sy, &mut Box::new([0; 4096]));
         pad
     }
-    fn fill(&mut self, region: &[[Option<&Chunk>; 3]; 3], sy: i32, own: &mut [u32; 4096]) {
+    #[cfg(test)]
+    fn fill(&mut self, region: &[[Option<&Chunk>; 3]; 3], sy: i32, _own: &mut [u32; 4096]) {
+        self.fill_with_border(region, sy, B);
+    }
+    fn fill_with_border(
+        &mut self,
+        region: &[[Option<&Chunk>; 3]; 3],
+        sy: i32,
+        border: i32,
+    ) {
         self.blocks.resize(P * P * P, 0);
         self.light.resize(P * P * P, 0);
         let (blocks, light) = (&mut self.blocks, &mut self.light);
         let base_y = region[1][1].map_or(MIN_Y, Chunk::min_y) + sy * 16;
-        // The section itself is unpacked in one pass and copied row by row;
-        // the border cells of the neighbouring sections are read in runs, from
-        // sections found once per layer.
+        // Unpack the center section directly into its strided 16x16x16 region in `blocks`
+        // (one pass, no intermediate 4,096-block copy), then fill border runs and light.
         let center = region[1][1];
         if let Some(c) = center {
-            c.sections[sy as usize].unpack(own);
-        } else {
-            own.fill(0);
+            c.sections[sy as usize].unpack_strided(blocks, pi(0, 0, 0), P, P * P);
         }
-        for y in -B..16 + B {
+        let b = border as usize;
+        for y in -border..16 + border {
             let wy = base_y + y;
             // Where each chunk column's cells of this layer come from, found once.
             let sources: [[Source; 3]; 3] = std::array::from_fn(|rz| {
@@ -2020,21 +2138,20 @@ impl Padded {
                     },
                 })
             });
-            for z in -B..16 + B {
-                let row = pi(-B, y, z);
+            for z in -border..16 + border {
+                let row = pi(-border, y, z);
                 let rz = ((z + 16) >> 4) as usize;
-                let (west, rest) = blocks[row..row + P].split_at_mut(B as usize);
+                let (west, rest) = blocks[row..row + 16 + 2 * b].split_at_mut(b);
                 let (middle, east) = rest.split_at_mut(16);
-                let (west_light, rest) = light[row..row + P].split_at_mut(B as usize);
+                let (west_light, rest) = light[row..row + 16 + 2 * b].split_at_mut(b);
                 let (middle_light, east_light) = rest.split_at_mut(16);
-                let own_row = (rz == 1 && (0..16).contains(&y))
-                    .then(|| &own[(y << 8 | z << 4) as usize..][..16]);
+                let has_own = center.is_some() && rz == 1 && (0..16).contains(&y);
                 let at = |x: i32| crate::chunk::index(x, wy, z);
                 let [w, m, e] = &sources[rz];
                 let edge = (center, wy, z);
-                fill_run(west, west_light, w, None, at(-B), -B, edge);
-                fill_run(middle, middle_light, m, own_row, at(0), 0, edge);
-                fill_run(east, east_light, e, None, at(16), 16, edge);
+                fill_run(west, west_light, w, false, at(-border), -border, edge);
+                fill_run(middle, middle_light, m, has_own, at(0), 0, edge);
+                fill_run(east, east_light, e, false, at(16), 16, edge);
             }
         }
     }
@@ -2048,22 +2165,21 @@ enum Source<'a> {
     Section(&'a crate::chunk::Section),
 }
 /// Fills one run of a padded row, `blocks.len()` cells from x = `x0`, starting
-/// at section index `at`; `own` is the centre section's row, already unpacked.
+/// at section index `at`; `has_own` is true when `blocks` already holds the unpacked center row.
 #[inline(always)]
 fn fill_run(
     blocks: &mut [u32],
     light: &mut [u8],
     source: &Source,
-    own: Option<&[u32]>,
+    has_own: bool,
     at: usize,
     x0: i32,
     (center, wy, z): (Option<&Chunk>, i32, i32),
 ) {
     match source {
         Source::Section(section) => {
-            match own {
-                Some(own) => blocks.copy_from_slice(own),
-                None => section.blocks.get_run(at, blocks),
+            if !has_own {
+                section.blocks.get_run(at, blocks);
             }
             section.light.copy_run(at, light);
         }
@@ -2128,7 +2244,6 @@ const OFFSETS: [isize; 6] = {
 #[derive(Default)]
 pub struct MeshScratch {
     padded: Padded,
-    own: Option<Box<[u32; 4096]>>,
     leaf: leaf_culling::LeafMask,
     /// Per padded row (`pi(-B, y, z) / P`), bit `x + B` set where the block
     /// is `isSolidRender` (`MeshTables::solid`).
@@ -2137,14 +2252,23 @@ pub struct MeshScratch {
     pub(crate) better_grass_mode: horizon_optifine::better_grass::Mode,
 }
 /// Fills `rows` with the padded section's `isSolidRender` blocks, one bit each (`MeshScratch::solid_rows`).
+/// `row_masks` only reads the inner 18x18x18 volume (`-1..=16` on each axis).
 fn solid_rows(pad: &Padded, solid: &[bool], rows: &mut Vec<u32>) {
     rows.clear();
-    for row in pad.blocks.as_chunks::<P>().0 {
-        let mut bits = 0;
-        for (x, &id) in row.iter().enumerate() {
-            bits |= u32::from(solid[id as usize]) << x;
+    rows.resize(P * P, 0);
+    let b = B as usize;
+    let lo = b - 1;
+    let hi = b + 16;
+    for y in lo..=hi {
+        for z in lo..=hi {
+            let row_idx = y * P + z;
+            let row = &pad.blocks[row_idx * P..row_idx * P + P];
+            let mut bits = 0u32;
+            for x in lo..=hi {
+                bits |= u32::from(solid[row[x] as usize]) << x;
+            }
+            rows[row_idx] = bits;
         }
-        rows.push(bits);
     }
 }
 /// Open and fully surrounded cells in each inner row.
@@ -2506,9 +2630,12 @@ impl<'a> Tints<'a> {
     /// Colormap `index`'s colour at block `(x, y, z)` (section-local), `None` where its pixel
     /// is transparent.
     fn colormap(&mut self, index: u16, x: i32, y: i32, z: i32) -> Option<u32> {
-        let colormap = self.colormaps.get(usize::from(index))?.clone();
+        let (column, biome_blend) = {
+            let colormap = self.colormaps.get(usize::from(index))?;
+            (colormap.column, colormap.biome_blend)
+        };
         // A colormap that ignores the height, over one biome: one colour per column.
-        let y = if colormap.column && self.uniform_biome().is_some() {
+        let y = if column && self.uniform_biome().is_some() {
             0
         } else {
             y
@@ -2518,12 +2645,12 @@ impl<'a> Tints<'a> {
         }
         // ClientLevel.calculateBlockTint: the mean of the (2r+1)^2 colours around the block, each
         // channel summed and divided. A transparent pixel in the square leaves the block's own.
-        let r = if colormap.biome_blend { self.radius } else { 0 };
+        let r = if biome_blend { self.radius } else { 0 };
         let mut sum = [0u32; 3];
         let mut blended = true;
         'square: for dz in -r..=r {
             for dx in -r..=r {
-                let Some(c) = self.colormap_cell(&colormap, index, [x + dx, y, z + dz]) else {
+                let Some(c) = self.colormap_cell(index, [x + dx, y, z + dz]) else {
                     blended = false;
                     break 'square;
                 };
@@ -2538,19 +2665,14 @@ impl<'a> Tints<'a> {
             let n = ((2 * r + 1) * (2 * r + 1)) as u32;
             Some((sum[0] / n) << 16 | (sum[1] / n) << 8 | (sum[2] / n))
         } else {
-            self.colormap_cell(&colormap, index, [x, y, z])
+            self.colormap_cell(index, [x, y, z])
         };
         self.sampled.insert((index, [x, y, z]), colour);
         colour
     }
     /// Colormap `index`'s own colour at block `at` (section-local, x and z may reach into the
     /// neighbours), before any blend.
-    fn colormap_cell(
-        &mut self,
-        colormap: &crate::environment::Colormap,
-        index: u16,
-        at: [i32; 3],
-    ) -> Option<u32> {
+    fn colormap_cell(&mut self, index: u16, at: [i32; 3]) -> Option<u32> {
         if let Some(&known) = self.cells.get(&(index, at)) {
             return known;
         }
@@ -2562,7 +2684,9 @@ impl<'a> Tints<'a> {
         let [cx, cz, base_y] = self.origin;
         let block = [cx * 16 + at[0], base_y + at[1], cz * 16 + at[2]];
         let mut host = crate::environment::BlockHost::new(block, self.biomes.get(id));
-        let colour = colormap.sample(&mut host).map(|c| c & 0xFF_FFFF);
+        let colour = self.colormaps[usize::from(index)]
+            .sample(&mut host)
+            .map(|c| c & 0xFF_FFFF);
         self.cells.insert((index, at), colour);
         colour
     }
@@ -2712,6 +2836,90 @@ impl<'a> Tints<'a> {
         let (mut red, mut green, mut blue) = (0u32, 0u32, 0u32);
         if cells.is_empty() {
             cells.resize(dim * dim, UNSET);
+        } else if r > 0 {
+            let diam = (2 * r + 1) as usize;
+            let n = (diam * diam) as u32;
+            let mut horiz = [[0u32; 3]; 30 * 16];
+            for rz in 0..dim {
+                let row = rz * dim;
+                let wz = bz + rz as i32 - r;
+                for rx in 0..dim {
+                    let cell = row + rx;
+                    if cells[cell] == UNSET {
+                        let wx = bx + rx as i32 - r;
+                        let mut biome = layer.zoomed[cell];
+                        if biome == NO_BIOME {
+                            let block = BlockPos::new(wx, by, wz);
+                            let base = [block.x, block.y, block.z].map(|v| v.wrapping_sub(2) >> 2);
+                            let at =
+                                (base[2] - first_z) as usize * span + (base[0] - first_x) as usize;
+                            if layer.jitter.is_empty() {
+                                layer.jitter.resize(span * span, None);
+                            }
+                            let jitter = layer.jitter[at]
+                                .get_or_insert_with(|| self.zoom.corner_jitter(base));
+                            let corner = BiomeZoom::select_corner(block, jitter);
+                            let q = [
+                                base[0].wrapping_add((corner >> 2 & 1) as i32),
+                                base[1].wrapping_add((corner >> 1 & 1) as i32),
+                                base[2].wrapping_add((corner & 1) as i32),
+                            ];
+                            biome = Self::quart_biome(self.region, self.plains, [cx, cz], q);
+                            layer.zoomed[cell] = biome;
+                        }
+                        cells[cell] = match resolver {
+                            Resolver::Grass => {
+                                self.biomes.grass(biome, f64::from(wx), f64::from(wz))
+                            }
+                            Resolver::Foliage => self.biomes.get(biome).foliage,
+                            Resolver::Dry => self.biomes.get(biome).dry_foliage,
+                            Resolver::Water => self.biomes.get(biome).water,
+                            Resolver::Mod(index) => mod_tint::resolve(
+                                index,
+                                self.biomes.get(biome),
+                                f64::from(wx),
+                                f64::from(wz),
+                            ),
+                        };
+                    }
+                }
+                let mut sum = [0u32; 3];
+                for dx in 0..diam {
+                    let c = cells[row + dx];
+                    sum[0] += c >> 16 & 255;
+                    sum[1] += c >> 8 & 255;
+                    sum[2] += c & 255;
+                }
+                horiz[rz * 16] = sum;
+                for x_col in 1..16 {
+                    let drop = cells[row + x_col - 1];
+                    let add = cells[row + x_col + diam - 1];
+                    sum[0] = sum[0] + (add >> 16 & 255) - (drop >> 16 & 255);
+                    sum[1] = sum[1] + (add >> 8 & 255) - (drop >> 8 & 255);
+                    sum[2] = sum[2] + (add & 255) - (drop & 255);
+                    horiz[rz * 16 + x_col] = sum;
+                }
+            }
+            for x_col in 0..16 {
+                let mut sum = [0u32; 3];
+                for dz in 0..diam {
+                    let h = horiz[dz * 16 + x_col];
+                    sum[0] += h[0];
+                    sum[1] += h[1];
+                    sum[2] += h[2];
+                }
+                colors[x_col] = (sum[0] / n) << 16 | (sum[1] / n) << 8 | (sum[2] / n);
+                for z_row in 1..16 {
+                    let drop = horiz[(z_row - 1) * 16 + x_col];
+                    let add = horiz[(z_row + diam - 1) * 16 + x_col];
+                    sum[0] = sum[0] + add[0] - drop[0];
+                    sum[1] = sum[1] + add[1] - drop[1];
+                    sum[2] = sum[2] + add[2] - drop[2];
+                    colors[z_row * 16 + x_col] =
+                        (sum[0] / n) << 16 | (sum[1] / n) << 8 | (sum[2] / n);
+                }
+            }
+            return colors[slot];
         }
         for dz in -r..=r {
             let row = ((z + dz + r) as usize) * dim;
@@ -2923,8 +3131,24 @@ impl Mesher<'_> {
                 }
             }
         }
-        let own = scratch.own.get_or_insert_with(|| Box::new([0; 4096]));
-        scratch.padded.fill(region, sy, own);
+        let has_fluids = region[1][1]
+            .and_then(|c| c.sections.get(sy as usize))
+            .is_some_and(|s| {
+                s.blocks.palette().is_none_or(|p| {
+                    p.iter().any(|&id| {
+                        !matches!(
+                            self.tables.info.get(id as usize),
+                            Some(info) if info.fluid.kind() == FluidKind::Empty
+                        )
+                    })
+                })
+            });
+        let border = if self.leaf_culling.is_interior() || has_fluids {
+            B
+        } else {
+            1
+        };
+        scratch.padded.fill_with_border(region, sy, border);
         if !self.hidden_states.is_empty() {
             for id in &mut scratch.padded.blocks {
                 if self.hidden_states[*id as usize] {
@@ -3506,11 +3730,20 @@ impl Mesher<'_> {
         };
         let own_translucent = self.translucent(own);
         let tile = |t: TileLayer| in_face_pass(t, own, own_translucent);
+        let known_grays = Some(u32::from_le_bytes(gray.map(|g| g as u8)));
         match pick {
-            Pick::Keep => self.quad(out, force_solid, own, corners.map(|c| c.0), tint, look),
+            Pick::Keep => self.quad(
+                out,
+                force_solid,
+                own,
+                corners.map(|c| c.0),
+                tint,
+                known_grays,
+                look,
+            ),
             Pick::Tile(t) => {
                 let v = corners.map(|c| c.0);
-                self.quad_as(out, force_solid, tile(t), v, false, tint, look);
+                self.quad_as(out, force_solid, tile(t), v, false, tint, known_grays, look);
             }
             Pick::Quarters(tiles) => {
                 let cuts = cuts(&corners);
@@ -3522,7 +3755,7 @@ impl Mesher<'_> {
                         let piece = piece.map(|c| c.0);
                         let tile = tile(tiles[quarter]);
                         let look = look.piece(at);
-                        self.quad_as(out, force_solid, tile, piece, false, tint, look);
+                        self.quad_as(out, force_solid, tile, piece, false, tint, None, look);
                     }
                 }
             }
@@ -3564,13 +3797,14 @@ impl Mesher<'_> {
                     let at = [(s[0], t[0]), (s[1], t[0]), (s[1], t[1]), (s[0], t[1])];
                     let piece = at.map(|(s, t)| bilinear(&whole, s, t).0);
                     let look = overlay_look.piece(at);
-                    self.quad_as(out, false, tile, piece, false, tint, look);
+                    self.quad_as(out, false, tile, piece, false, tint, None, look);
                 }
             }
         }
     }
     /// One terrain quad with sprite `tile`, in the pass its alpha needs (`force_solid`: no
     /// alpha cutout whatever the sprite).
+    #[allow(clippy::too_many_arguments)]
     fn quad(
         &self,
         out: &mut SectionMesh,
@@ -3578,9 +3812,10 @@ impl Mesher<'_> {
         tile: TileLayer,
         v: [TerrainVertex; 4],
         tint: Option<u32>,
+        known_grays: Option<u32>,
         look: QuadLook,
     ) {
-        self.quad_as(out, force_solid, tile, v, true, tint, look);
+        self.quad_as(out, force_solid, tile, v, true, tint, known_grays, look);
     }
     /// Whether [`Mesher::quad`] draws `tile` in the translucent pass.
     fn translucent(&self, tile: TileLayer) -> bool {
@@ -3610,6 +3845,7 @@ impl Mesher<'_> {
         mut v: [TerrainVertex; 4],
         by_sprite: bool,
         tint: Option<u32>,
+        known_grays: Option<u32>,
         look: QuadLook,
     ) {
         let TileLayer::Layer {
@@ -3663,7 +3899,16 @@ impl Mesher<'_> {
             if out.solid_tints.len() != quad {
                 out.solid_tints.resize(quad, packed::UNKNOWN_TINT);
             }
-            out.solid_tints.push(tint.unwrap_or(packed::WHITE));
+            let base_tint = tint.unwrap_or(packed::WHITE);
+            if let Some(grays) = known_grays {
+                if out.solid_grays.len() != quad {
+                    out.solid_grays.resize(quad, 0);
+                }
+                out.solid_tints.push(base_tint | packed::HAS_GRAYS_BIT);
+                out.solid_grays.push(grays);
+            } else {
+                out.solid_tints.push(base_tint);
+            }
         }
     }
 }
@@ -3955,5 +4200,59 @@ mod quarter_tests {
         packed::pack_quads(false);
         assert_eq!(mesh.sides.quads(), 2);
         assert_eq!(mesh.packed.len(), 4);
+    }
+
+    #[test]
+    fn greedy_merge_solid_preserves_coplanar_overlay_pairs() {
+        let mut mesh = SectionMesh::default();
+        let make_north = |x: f32, y: f32, layer: u16, color: u32| {
+            let v = |px: f32, py: f32, u: u16, v: u16| TerrainVertex {
+                pos: [px, py, 1.0],
+                uv: [u, v],
+                layer,
+                light: 0x00F0,
+                color,
+            };
+            [
+                v(x, y, 0, 0),
+                v(x, y + 1.0, 0, 32768),
+                v(x + 1.0, y + 1.0, 32768, 32768),
+                v(x + 1.0, y, 32768, 0),
+            ]
+        };
+        // Row y=0: two grass-block-like coplanar pairs (opaque base + cutout overlay).
+        for x in 0..2 {
+            mesh.solid.extend(make_north(
+                x as f32,
+                0.0,
+                OPAQUE_LAYER | 1,
+                0xFF80_8080,
+            ));
+            mesh.solid_tints.push(packed::WHITE);
+            mesh.solid
+                .extend(make_north(x as f32, 0.0, 2, 0xFF40_A030));
+            mesh.solid_tints.push(0x40_A030);
+        }
+        // Row y=1: two single-layer opaque faces on the same plane that should still merge.
+        for x in 0..2 {
+            mesh.solid.extend(make_north(
+                x as f32,
+                1.0,
+                OPAQUE_LAYER | 1,
+                0xFF80_8080,
+            ));
+            mesh.solid_tints.push(packed::WHITE);
+        }
+
+        mesh.greedy_merge_solid();
+        // 2 base (1x1) + 2 overlay (1x1) + 1 merged row (2x1) = 5 quads.
+        assert_eq!(mesh.solid.len() / 4, 5);
+        assert_eq!(mesh.solid_greedy.len(), 5);
+        let merged_count = mesh
+            .solid_greedy
+            .iter()
+            .filter(|&&[su, sw]| su > 1 || sw > 1)
+            .count();
+        assert_eq!(merged_count, 1);
     }
 }

@@ -874,7 +874,7 @@ impl Gui {
     ) {
         pass.set_pipeline(self.variant.pipeline.get(coverage));
         pass.set_bind_group(0, &self.groups[usize::from(block_light)], &[]);
-        pass.draw(range, 0..1);
+        crate::hud::draw_quads(pass, range);
     }
 }
 

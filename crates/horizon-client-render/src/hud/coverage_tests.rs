@@ -312,12 +312,12 @@ fn coverage_follows_hud_blends_discard_scissor_and_depth_without_changing_colour
             0.0,
             0.25,
         );
-        let start = batch.vertices.len() - 6;
+        let start = batch.vertices.len() - 4;
         for vertex in &mut batch.vertices[start..] {
             vertex.depth = depth;
         }
     }
-    batch.blends.push((0..12, Blend::Depth([1, 0, 2, 2])));
+    batch.blends.push((0..8, Blend::Depth([1, 0, 2, 2])));
     gpu.check(&batch, 0.0, [0, 128, 0, 0]);
 }
 
@@ -946,9 +946,9 @@ fn special_blend_fills_record_one_run_with_core_gui() {
     assert_eq!(
         batch.runs(),
         vec![
-            (0..6, Blend::GuiFill(GuiFill::Alpha, None)),
-            (6..12, Blend::EndPortal),
-            (12..18, Blend::Invert),
+            (0..4, Blend::GuiFill(GuiFill::Alpha, None)),
+            (4..8, Blend::EndPortal),
+            (8..12, Blend::Invert),
         ]
     );
     assert_eq!(batch.blends.len(), 3, "no vertex is under two blends");

@@ -345,6 +345,7 @@ fn emit(mesher: &Mesher<'_>, quad: &SectionQuad, layer: u16, out: &mut SectionMe
         vertices,
         false,
         Some(quad.color & 0xFF_FFFF),
+        None,
         look,
     );
 }

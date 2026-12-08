@@ -956,7 +956,6 @@ fn wg_exclusive_scan(vals: vec4<u32>, lane: u32, sg_lane: u32, sg_size: u32) -> 
         .expect("SUBGROUP_SCAN_END marker")
         + "// SUBGROUP_SCAN_END".len();
     let mut out = String::with_capacity(source.len() + 256);
-    out.push_str("enable subgroups;\n");
     out.push_str(&source[..start]);
     out.push_str(SUBGROUP_SCAN);
     out.push_str(&source[end..]);
@@ -968,6 +967,18 @@ fn wg_exclusive_scan(vals: vec4<u32>, lane: u32, sg_lane: u32, sg_size: u32) -> 
         .replace(
             "fn scan2(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {\n    scan_page(group.x, lane, 1u, 0u, 1u);\n}",
             "fn scan2(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32, @builtin(subgroup_invocation_id) sg_lane: u32, @builtin(subgroup_size) sg_size: u32) {\n    scan_page(group.x, lane, 1u, sg_lane, sg_size);\n}",
+        )
+        .replace(
+            "fn tally_add(quads: u32, hidden_one: u32, hidden_quads: u32, sg_lane: u32) {\n    if quads > 0u {\n        atomicAdd(&tally[0], quads);\n    }\n    if hidden_one > 0u {\n        atomicAdd(&tally[1], hidden_one);\n    }\n    if hidden_quads > 0u {\n        atomicAdd(&tally[2], hidden_quads);\n    }\n}",
+            "fn tally_add(quads: u32, hidden_one: u32, hidden_quads: u32, sg_lane: u32) {\n    let sq = subgroupAdd(quads);\n    let sh = subgroupAdd(hidden_one);\n    let shq = subgroupAdd(hidden_quads);\n    if sg_lane == 0u {\n        if sq > 0u { atomicAdd(&tally[0], sq); }\n        if sh > 0u { atomicAdd(&tally[1], sh); }\n        if shq > 0u { atomicAdd(&tally[2], shq); }\n    }\n}",
+        )
+        .replace(
+            "fn count2(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {",
+            "fn count2(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32, @builtin(subgroup_invocation_id) sg_lane: u32) {",
+        )
+        .replace(
+            "tally_add(quads, hidden_one, hidden_quads, 0u);",
+            "tally_add(quads, hidden_one, hidden_quads, sg_lane);",
         )
 }
 
@@ -1059,13 +1070,18 @@ impl BoxTest {
                         entry(12, S::VERTEX, storage(true)),
                     ],
                 });
+                let base_source = [
+                    include_str!("gpu_culling.wgsl"),
+                    include_str!("gpu_occlusion.wgsl"),
+                    EARLY_FS_BOX,
+                ]
+                .concat();
+                let box_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("GPU culling occlusion test boxes"),
+                    source: wgpu::ShaderSource::Wgsl(base_source.as_str().into()),
+                });
                 let source = with_subgroups(
-                    &[
-                        include_str!("gpu_culling.wgsl"),
-                        include_str!("gpu_occlusion.wgsl"),
-                        EARLY_FS_BOX,
-                    ]
-                    .concat(),
+                    &base_source,
                     device.features().contains(wgpu::Features::SUBGROUP),
                 );
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1084,7 +1100,7 @@ impl BoxTest {
                     label: Some("GPU culling occlusion test"),
                     layout: Some(&box_layout),
                     vertex: wgpu::VertexState {
-                        module: &module,
+                        module: &box_module,
                         entry_point: Some("vs_box"),
                         compilation_options: Default::default(),
                         buffers: &[],
@@ -1102,7 +1118,7 @@ impl BoxTest {
                     }),
                     multisample: Default::default(),
                     fragment: Some(wgpu::FragmentState {
-                        module: &module,
+                        module: &box_module,
                         entry_point: Some("fs_box"),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
@@ -4142,6 +4158,26 @@ struct Quad {
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
                 naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        }
+    }
+
+    #[test]
+    fn subgroup_shader_validates() {
+        for src in [
+            with_subgroups(include_str!("gpu_culling.wgsl"), true),
+            with_subgroups(
+                &[include_str!("gpu_culling.wgsl"), include_str!("gpu_occlusion.wgsl")].concat(),
+                true,
+            ),
+        ] {
+            let module = naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::SUBGROUP,
             )
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));

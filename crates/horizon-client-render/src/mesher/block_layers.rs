@@ -113,6 +113,8 @@ impl SectionMesh {
         let solid_sources = std::mem::take(&mut self.solid_sources);
         let translucent_sources = std::mem::take(&mut self.translucent_sources);
         let tints = std::mem::take(&mut self.solid_tints);
+        let grays = std::mem::take(&mut self.solid_grays);
+        let keep_grays = !grays.is_empty();
         // Looks are one per quad and written only while the mesher keeps them: they travel
         // with their quad, and stay empty when there were none.
         let solid_looks = std::mem::take(&mut self.solid_looks);
@@ -154,6 +156,13 @@ impl SectionMesh {
                     } else {
                         tints.get(index).copied().unwrap_or(packed::UNKNOWN_TINT)
                     });
+                    if keep_grays {
+                        self.solid_grays.push(if was_translucent {
+                            0
+                        } else {
+                            grays.get(index).copied().unwrap_or(0)
+                        });
+                    }
                 }
             }
         }

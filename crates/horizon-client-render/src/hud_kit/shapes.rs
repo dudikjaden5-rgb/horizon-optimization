@@ -99,16 +99,17 @@ impl HudBatch {
         });
     }
 
-    /// A triangle as the 6-vertex unit `a, b, c, a, c, c`, each corner its own colour.
+    /// A triangle as the 4-vertex unit `a, b, c, c` (indexed as `0, 1, 2, 0, 2, 3`), each corner
+    /// its own colour.
     fn triangle_shaded(&mut self, uv: [f32; 2], [a, b, c]: [[f32; 2]; 3], [ca, cb, cc]: [u32; 3]) {
-        for (pos, color) in [(a, ca), (b, cb), (c, cc), (a, ca), (c, cc), (c, cc)] {
+        for (pos, color) in [(a, ca), (b, cb), (c, cc), (c, cc)] {
             self.flat(pos, uv, color);
         }
     }
 
     /// A four-cornered piece, corners in order round it, each its own colour.
     fn quad_shaded(&mut self, uv: [f32; 2], p: [[f32; 2]; 4], c: [u32; 4]) {
-        for i in [0, 1, 2, 0, 2, 3] {
+        for i in 0..4 {
             self.flat(p[i], uv, c[i]);
         }
     }
@@ -266,10 +267,10 @@ mod tests {
             ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
         };
         batch.vertices[start..]
-            .as_chunks::<6>()
+            .as_chunks::<4>()
             .0
             .iter()
-            .map(|q| tri(q[0].pos, q[1].pos, q[2].pos) + tri(q[3].pos, q[4].pos, q[5].pos))
+            .map(|q| tri(q[0].pos, q[1].pos, q[2].pos) + tri(q[0].pos, q[2].pos, q[3].pos))
             .sum()
     }
 
@@ -284,12 +285,7 @@ mod tests {
         let corners = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]];
         b.fill_triangle(&atlas, corners, rgba(255, 0, 0, 255));
         let pos: Vec<[f32; 2]> = b.vertices.iter().map(|v| v.pos).collect();
-        assert_eq!(
-            pos,
-            [
-                corners[0], corners[1], corners[2], corners[0], corners[2], corners[2]
-            ]
-        );
+        assert_eq!(pos, [corners[0], corners[1], corners[2], corners[2]]);
         assert_eq!(area(&b, 0), 50.0);
         // A clip keeps the part inside, as a triangle, not the box around it.
         b.clip_since(0, 0.0, 0.0, 5.0, 10.0);
@@ -312,7 +308,7 @@ mod tests {
         let circle = PI * 30.0 * 30.0;
         let got = area(&b, 0);
         assert!(got <= circle && got > circle * 0.99, "{got} of {circle}");
-        assert_eq!(b.vertices.len() % 6, 0);
+        assert_eq!(b.vertices.len() % 4, 0);
     }
 
     #[test]
@@ -375,7 +371,7 @@ mod tests {
         assert_eq!(*blend, Blend::Additive);
         assert_eq!(run.start as usize, start);
         assert_eq!(run.end as usize, b.vertices.len());
-        assert_eq!((run.end - run.start) % 6, 0);
+        assert_eq!((run.end - run.start) % 4, 0);
     }
 
     #[test]

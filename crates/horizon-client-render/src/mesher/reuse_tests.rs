@@ -428,7 +428,6 @@ fn reused_mesh_matches_fresh_geometry_across_sections_and_resource_reload() {
             let mut fresh = mesher.mesh(&region, 0);
             recycled = mesher.mesh_reusing(&region, 0, recycled, &mut scratch);
             if reload == 0 && case == 0 {
-                assert!(scratch.own.is_none());
                 assert_eq!(scratch.padded.blocks.capacity(), 0);
                 assert_eq!(scratch.padded.light.capacity(), 0);
                 assert_eq!(scratch.solid_rows.capacity(), 0);

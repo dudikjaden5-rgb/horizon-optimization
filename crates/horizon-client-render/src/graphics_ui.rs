@@ -522,7 +522,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         h(
                             H::GreedyMeshing,
                             Saves,
-                            "Merges matching flat block faces into larger quads when Smooth Lighting is Off.",
+                            "Merges matching flat faces when Smooth Lighting and Biome Blend are Off.",
                         ),
                     ],
                 ),

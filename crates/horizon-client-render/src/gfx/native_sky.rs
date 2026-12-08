@@ -134,7 +134,7 @@ impl NativeSky {
         format: wgpu::TextureFormat,
     ) -> Result<Self, String> {
         let limits = device.limits();
-        let others = super::native_material::terrain_entries();
+        let others = super::native_material::horizon_terrain_entries();
         if let Some(why) = (kept.as_ref()).and_then(|k| k.over(frame, &others, &limits)) {
             return Err(format!("{}: {why}", stage.file));
         }

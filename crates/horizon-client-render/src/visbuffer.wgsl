@@ -308,8 +308,9 @@ fn vis_emissive_layer(sprite_layer: u32) -> u32 {
 // Per-corner shading terms for `fs_vis_resolve` (position already shifted by `origin.xyz`):
 // matches `terrain_vertex` while skipping the redundant clip transform, `fade_depth`, emissive
 // layer lookup, and pass-1-only outputs.
-fn vis_corner(pos: vec3<f32>, rest: vec3<u32>, uv_step: f32) -> VisCorner {
-    let uv = vec2<f32>(vec2(rest.x & 0xffffu, rest.x >> 16u)) * uv_step;
+fn vis_corner(pos: vec3<f32>, rest: vec3<u32>, uv_step: f32, greedy_uv: bool) -> VisCorner {
+    let raw_uv = vec2(rest.x & 0xffffu, rest.x >> 16u);
+    let uv = vec2<f32>(select(raw_uv, raw_uv << vec2(10u), greedy_uv)) * uv_step;
     let light = vec2((rest.y >> 16u) & 0xffu, rest.y >> 24u);
     let raw_color = unpack4x8unorm(rest.z);
     let block = max(f32(light.y), dynamic_block_light(pos));
@@ -363,6 +364,10 @@ fn vis_corner(pos: vec3<f32>, rest: vec3<u32>, uv_step: f32) -> VisCorner {
     var r2: vec3<u32>;
     var p3: vec3<u32>;
     var r3: vec3<u32>;
+    var g0 = false;
+    var g1 = false;
+    var g2 = false;
+    var g3 = false;
     if record {
         let c0 = packed_corner(lo, hi, 0u);
         let c1 = packed_corner(lo, hi, 1u);
@@ -370,12 +375,16 @@ fn vis_corner(pos: vec3<f32>, rest: vec3<u32>, uv_step: f32) -> VisCorner {
         let c3 = packed_corner(lo, hi, 3u);
         p0 = c0.p;
         r0 = c0.r;
+        g0 = c0.greedy_uv;
         p1 = c1.p;
         r1 = c1.r;
+        g1 = c1.greedy_uv;
         p2 = c2.p;
         r2 = c2.r;
+        g2 = c2.greedy_uv;
         p3 = c3.p;
         r3 = c3.r;
+        g3 = c3.greedy_uv;
     } else {
         // Corner k is words 6k to 6k + 5 of the quad's 24.
         let words = vis_quad(slot, 6u * (first >> 2u)).q;
@@ -416,15 +425,19 @@ fn vis_corner(pos: vec3<f32>, rest: vec3<u32>, uv_step: f32) -> VisCorner {
     var c_b = c2;
     var pos_a = pos1;
     var r_a = r1;
+    var g_a = g1;
     var pos_b = pos2;
     var r_b = r2;
+    var g_b = g2;
     if second {
         c_a = c2;
         c_b = (globals.view_proj * vec4(pos3, 1.0)).xyw;
         pos_a = pos2;
         r_a = r2;
+        g_a = g2;
         pos_b = pos3;
         r_b = r3;
+        g_b = g3;
     }
     let rows = vis_rows(c0, c_a, c_b);
     let b = vis_bary(rows, p);
@@ -444,21 +457,21 @@ fn vis_corner(pos: vec3<f32>, rest: vec3<u32>, uv_step: f32) -> VisCorner {
     t.layer = layer;
     t.emission = 7u - ((r0.z >> 24u) & 7u);
     t.emissive_layer = vis_emissive_layer(layer & 0x7fffu);
-    let v0 = vis_corner(pos0, r0, uv_step);
+    let v0 = vis_corner(pos0, r0, uv_step, g0);
     t.uv = b.x * v0.uv;
     var uv_x = bx.x * v0.uv;
     var uv_y = by.x * v0.uv;
     t.color = b.x * v0.color;
     t.spherical = b.x * v0.spherical;
     t.cylindrical = b.x * v0.cylindrical;
-    let v1 = vis_corner(pos_a, r_a, uv_step);
+    let v1 = vis_corner(pos_a, r_a, uv_step, g_a);
     t.uv += b.y * v1.uv;
     uv_x += bx.y * v1.uv;
     uv_y += by.y * v1.uv;
     t.color += b.y * v1.color;
     t.spherical += b.y * v1.spherical;
     t.cylindrical += b.y * v1.cylindrical;
-    let v2 = vis_corner(pos_b, r_b, uv_step);
+    let v2 = vis_corner(pos_b, r_b, uv_step, g_b);
     t.uv += b.z * v2.uv;
     uv_x += bx.z * v2.uv;
     uv_y += by.z * v2.uv;

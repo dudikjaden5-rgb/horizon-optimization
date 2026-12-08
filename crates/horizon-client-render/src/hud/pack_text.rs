@@ -21,10 +21,9 @@ const GLUE: Glue = Glue {
               layout(location = 1) in vec2 hz_uv;\n\
               layout(location = 2) in vec4 hz_color;\n\
               layout(location = 3) in vec2 hz_page_uv;\n\
-              const int hz_corner[6] = int[6](0, 3, 2, 0, 2, 1);\n\
               int hz_vertex_id() {\n\
                   int i = int(gl_VertexIndex) - int(gl_InstanceIndex);\n\
-                  return i / 6 * 4 + hz_corner[i % 6];\n\
+                  return (i & ~3) + ((4 - (i & 3)) & 3);\n\
               }",
     setup: "Position = vec3(hz_pos, 0.0); Color = hz_color; UV0 = hz_uv;",
     // GL's clip depth runs from -w to w, wgpu's from 0 to w; GUI text has no depth test.
@@ -42,10 +41,8 @@ const TEXT_GLUE: Glue = Glue {
 const GUI_QUAD_PRELUDE: &str = "layout(location = 0) in vec2 hz_pos;\n\
     layout(location = 1) in vec2 hz_uv;\n\
     layout(location = 2) in vec4 hz_color;\n\
-    const int hz_corner[6] = int[6](0, 1, 2, 0, 2, 3);\n\
     int hz_vertex_id() {\n\
-        int i = int(gl_VertexIndex) - int(gl_InstanceIndex);\n\
-        return i / 6 * 4 + hz_corner[i % 6];\n\
+        return int(gl_VertexIndex) - int(gl_InstanceIndex);\n\
     }";
 
 const GUI_TEXTURED: Glue = Glue {
@@ -463,7 +460,11 @@ impl PackText {
         };
         pass.set_pipeline(pipeline.get(coverage));
         pass.set_bind_group(0, &self.group, &[]);
-        pass.draw(range.clone(), range.start..range.start + 1);
+        pass.draw_indexed(
+            (range.start / 4 * 6)..(range.end / 4 * 6),
+            0,
+            range.start..range.start + 1,
+        );
     }
 
     /// Draw `range` with its texture group's `Sampler0`.
@@ -476,7 +477,11 @@ impl PackText {
     ) {
         pass.set_pipeline(self.pipeline.get(coverage));
         pass.set_bind_group(0, group, &[]);
-        pass.draw(range.clone(), range.start..range.start + 1);
+        pass.draw_indexed(
+            (range.start / 4 * 6)..(range.end / 4 * 6),
+            0,
+            range.start..range.start + 1,
+        );
     }
 }
 

@@ -307,6 +307,18 @@ pub(super) fn sort_sourced_with_greedy(
     looks: &mut Vec<QuadLook>,
     greedy: &mut Vec<[u8; 2]>,
 ) -> Sides {
+    sort_sourced_with_greedy_and_grays(solid, tints, &mut Vec::new(), sources, looks, greedy)
+}
+
+/// `sort_sourced_with_greedy`, also moving each quad's pre-tint gray bytes (`grays`) with it.
+pub(super) fn sort_sourced_with_greedy_and_grays(
+    solid: &mut Vec<TerrainVertex>,
+    tints: &mut Vec<u32>,
+    grays: &mut Vec<u32>,
+    sources: &mut Vec<TerrainSource>,
+    looks: &mut Vec<QuadLook>,
+    greedy: &mut Vec<[u8; 2]>,
+) -> Sides {
     if !sources.is_empty() {
         sources.resize(solid.len() / 4, TerrainSource::default());
     }
@@ -315,7 +327,7 @@ pub(super) fn sort_sourced_with_greedy(
     }
     let grouped = GROUPED.load(Ordering::Relaxed);
     SORT_SCRATCH.with_borrow_mut(|scratch| {
-        sort_with_greedy(solid, tints, sources, looks, greedy, grouped, scratch)
+        sort_with_greedy(solid, tints, grays, sources, looks, greedy, grouped, scratch)
     })
 }
 
@@ -346,6 +358,7 @@ struct SortScratch {
     uf3d: Vec<u16>,
     sorted: Vec<[TerrainVertex; 4]>,
     tints: Vec<u32>,
+    grays: Vec<u32>,
     sources: Vec<TerrainSource>,
     looks: Vec<QuadLook>,
     greedy: Vec<[u8; 2]>,
@@ -861,6 +874,7 @@ fn sort_with(
     sort_with_greedy(
         solid,
         tints,
+        &mut Vec::new(),
         sources,
         looks,
         &mut Vec::new(),
@@ -869,9 +883,11 @@ fn sort_with(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sort_with_greedy(
     solid: &mut Vec<TerrainVertex>,
     tints: &mut Vec<u32>,
+    grays: &mut Vec<u32>,
     sources: &mut Vec<TerrainSource>,
     looks: &mut Vec<QuadLook>,
     greedy: &mut Vec<[u8; 2]>,
@@ -881,6 +897,7 @@ fn sort_with_greedy(
     sort_with_compact_limit_greedy(
         solid,
         tints,
+        grays,
         sources,
         looks,
         greedy,
@@ -903,6 +920,7 @@ fn sort_with_compact_limit(
     sort_with_compact_limit_greedy(
         solid,
         tints,
+        &mut Vec::new(),
         sources,
         looks,
         &mut Vec::new(),
@@ -912,9 +930,11 @@ fn sort_with_compact_limit(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sort_with_compact_limit_greedy(
     solid: &mut Vec<TerrainVertex>,
     tints: &mut Vec<u32>,
+    grays: &mut Vec<u32>,
     sources: &mut Vec<TerrainSource>,
     looks: &mut Vec<QuadLook>,
     greedy: &mut Vec<[u8; 2]>,
@@ -930,6 +950,7 @@ fn sort_with_compact_limit_greedy(
         uf3d,
         sorted,
         tints: sorted_tints,
+        grays: sorted_grays,
         sources: sorted_sources,
         looks: sorted_looks,
         greedy: sorted_greedy,
@@ -1198,6 +1219,12 @@ fn sort_with_compact_limit_greedy(
             sorted_tints.extend(order.iter().map(|&i| tints[i as usize]));
             tints.clear();
             tints.extend_from_slice(sorted_tints);
+        }
+        if grays.len() == quads_len {
+            sorted_grays.clear();
+            sorted_grays.extend(order.iter().map(|&i| grays[i as usize]));
+            grays.clear();
+            grays.extend_from_slice(sorted_grays);
         }
         if sources.len() == quads_len {
             sorted_sources.clear();

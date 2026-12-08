@@ -173,19 +173,19 @@ mod tests {
                         if message == "Upload world" && *enabled == active
                 ));
                 // Only the 56 × 56 preview and 60 × 60 frame precede the label.
-                assert!(batch.vertices.len() > 12);
+                assert!(batch.vertices.len() > 8);
                 assert_eq!(batch.vertices[0].pos, [42.0, 52.0]);
                 assert_eq!(batch.vertices[2].pos, [98.0, 108.0]);
                 assert_eq!(batch.vertices[0].uv, [0.1, 0.2]);
-                assert_eq!(batch.vertices[6].pos, [40.0, 50.0]);
-                assert_eq!(batch.vertices[8].pos, [100.0, 110.0]);
-                assert_eq!(batch.vertices[6].uv, [0.5, 0.2]);
+                assert_eq!(batch.vertices[4].pos, [40.0, 50.0]);
+                assert_eq!(batch.vertices[6].pos, [100.0, 110.0]);
+                assert_eq!(batch.vertices[4].uv, [0.5, 0.2]);
                 let tint = if hovered || focused {
                     0xFF8E_8E8E
                 } else {
                     u32::MAX
                 };
-                assert!(batch.vertices[..12].iter().all(|v| v.color == tint));
+                assert!(batch.vertices[..8].iter().all(|v| v.color == tint));
                 let expected_label = if active {
                     label.clone()
                 } else {
@@ -204,7 +204,7 @@ mod tests {
                     },
                     true,
                 );
-                assert_eq!(&vertices(&batch)[12..], vertices(&expected).as_slice());
+                assert_eq!(&vertices(&batch)[8..], vertices(&expected).as_slice());
                 rendered.push(vertices(&batch));
             }
             assert_eq!(rendered[1], rendered[2]);

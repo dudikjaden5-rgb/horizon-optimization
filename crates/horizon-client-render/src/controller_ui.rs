@@ -905,7 +905,7 @@ mod tests {
         // The Xbox South button's art, a 16 pixel square (`pad_glyph`'s own test).
         const ART: f32 = 16.0;
         let arts = |batch: &HudBatch, [x, y, w, h]: [f32; 4]| {
-            let quads = batch.vertices.as_chunks::<6>().0;
+            let quads = batch.vertices.as_chunks::<4>().0;
             quads
                 .iter()
                 .filter(|quad| {

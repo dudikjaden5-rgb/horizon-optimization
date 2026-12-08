@@ -25,6 +25,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const UNKNOWN_TINT: u32 = u32::MAX;
 /// The tint of an untinted quad, whose colour is its grey level.
 pub const WHITE: u32 = 0xFF_FFFF;
+/// Bit set on `solid_tints` entries when `solid_grays` holds the pre-tint 4 gray bytes.
+pub(crate) const HAS_GRAYS_BIT: u32 = 1 << 24;
 /// Word 5's bit of a quad kept as four vertices; word 0 is then the slots from the record
 /// to its first vertex.
 pub const FULL: u32 = 1 << 31;
@@ -63,6 +65,18 @@ pub fn pack_quad(quad: &[TerrainVertex; 4], tint: u32) -> Option<[u32; 6]> {
 pub fn pack_quad_with_size(
     quad: &[TerrainVertex; 4],
     tint: u32,
+    size_u: u32,
+    size_w: u32,
+) -> Option<[u32; 6]> {
+    pack_quad_with_size_and_grays(quad, tint, None, size_u, size_w)
+}
+
+/// `pack_quad_with_size`, optionally taking the pre-tint 4 gray bytes directly to avoid
+/// dividing the tinted RGB color back by `tint`.
+pub fn pack_quad_with_size_and_grays(
+    quad: &[TerrainVertex; 4],
+    tint: u32,
+    known_grays: Option<u32>,
     size_u: u32,
     size_w: u32,
 ) -> Option<[u32; 6]> {
@@ -205,8 +219,10 @@ pub fn pack_quad_with_size(
         tint & WHITE
     };
     let alpha = quad[0].color & 0xFF00_0000;
-    let mut grays = 0u32;
-    if tint == WHITE {
+    let grays = if let Some(grays) = known_grays {
+        grays
+    } else if tint == WHITE {
+        let mut grays = 0u32;
         for (i, v) in quad.iter().enumerate() {
             let r = v.color & 255;
             let g = (v.color >> 8) & 255;
@@ -216,6 +232,7 @@ pub fn pack_quad_with_size(
             }
             grays |= r << (8 * i);
         }
+        grays
     } else {
         let t = channels(tint);
         let k = if t[1] > t[0] {
@@ -225,6 +242,7 @@ pub fn pack_quad_with_size(
         } else {
             0
         };
+        let mut grays = 0u32;
         let mut prev_rgb = u32::MAX;
         let mut prev_gray = 0u32;
         for (i, v) in quad.iter().enumerate() {
@@ -239,7 +257,8 @@ pub fn pack_quad_with_size(
             };
             grays |= g << (8 * i);
         }
-    }
+        grays
+    };
     // Corners 1 to 3's alpha (a shader pack's `separateAo`: each corner's ambient occlusion,
     // multiples of 51 on a whole face): `ALPHA_STEP` times the code, 0 for corner 0's.
     let mut codes = [0u32; 3];
@@ -375,6 +394,18 @@ pub fn layout_into_with_greedy(
     greedy: &[[u8; 2]],
     out: &mut Vec<[u32; 6]>,
 ) {
+    layout_into_with_greedy_and_grays(solid, tints, &[], greedy, out);
+}
+
+/// `layout_into_with_greedy`, with optional pre-tint packed 4 gray bytes (`grays[i]`, enabled
+/// when `tints[i] != UNKNOWN_TINT && (tints[i] & HAS_GRAYS_BIT) != 0`).
+pub fn layout_into_with_greedy_and_grays(
+    solid: &[TerrainVertex],
+    tints: &[u32],
+    grays: &[u32],
+    greedy: &[[u8; 2]],
+    out: &mut Vec<[u32; 6]>,
+) {
     out.clear();
     let quads = solid.as_chunks::<4>().0;
     let n = quads.len().min(tints.len());
@@ -393,7 +424,15 @@ pub fn layout_into_with_greedy(
     let mut full = 0usize;
     for (i, (q, &t)) in quads[..n].iter().zip(&tints[..n]).enumerate() {
         let [su, sw] = greedy.get(i).copied().unwrap_or([1, 1]);
-        match pack_quad_with_size(q, t, u32::from(su), u32::from(sw)) {
+        let known_grays = (t != UNKNOWN_TINT && (t & HAS_GRAYS_BIT) != 0)
+            .then(|| grays.get(i).copied())
+            .flatten();
+        let tint = if t == UNKNOWN_TINT {
+            UNKNOWN_TINT
+        } else {
+            t & WHITE
+        };
+        match pack_quad_with_size_and_grays(q, tint, known_grays, u32::from(su), u32::from(sw)) {
             Some(words) => out.push(words),
             None => {
                 full += 1;

@@ -218,7 +218,7 @@ impl HudRenderer {
         if let Some((_, group)) = self.pictures.get(&id) {
             pass.set_bind_group(0, group, &[]);
             pass.set_pipeline(self.pipeline.get(coverage));
-            pass.draw(range, 0..1);
+            super::draw_quads(pass, range);
             pass.set_bind_group(0, &self.group, &[]);
         }
     }

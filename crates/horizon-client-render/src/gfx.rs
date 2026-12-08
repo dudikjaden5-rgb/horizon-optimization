@@ -1995,6 +1995,7 @@ pub struct Renderer {
     particle_buffer: wgpu::Buffer,
     particle_capacity: u64,
     static_entity_sections: HashMap<[i32; 3], GpuStaticEntitySection>,
+    static_entity_pool: Vec<(wgpu::Buffer, wgpu::Buffer, u64)>,
     static_entity_indices: wgpu::Buffer,
     static_entity_index_quads: u32,
     entity_batch: EntityBatch,
@@ -2024,6 +2025,7 @@ pub struct Renderer {
     /// past the ones in use, the Mipmap Levels option's levels), for native mods
     /// (`WorldDrawn::block_sprites`).
     sprite_views: Vec<wgpu::TextureView>,
+    static_entity_texture: Option<wgpu::Texture>,
     static_entity_view: wgpu::TextureView,
     /// Incremented whenever `sprite_views` is rebuilt (e.g. Mipmap Levels or texture filtering
     /// changes), so an in-flight async native RT pack build compiled against older views is
@@ -3811,11 +3813,11 @@ impl Renderer {
                 ..Default::default()
             });
         let sprite_views = sprite_views(&sprite_textures, &sprite_unused, None, bound_arrays);
-        let static_entity_view = match prepared.static_entities {
+        let (static_entity_texture, static_entity_view) = match prepared.static_entities {
             Some((mut mips, size, used, levels)) => {
                 let count = array_layers(used, gl);
                 mips.resize(mips.len() / used as usize * count as usize, 0);
-                upload::create_texture_with_data(
+                let tex = upload::create_texture_with_data(
                     &device,
                     &queue,
                     &wgpu::TextureDescriptor {
@@ -3833,13 +3835,14 @@ impl Renderer {
                         view_formats: &[],
                     },
                     &mips,
-                )
-                .create_view(&wgpu::TextureViewDescriptor {
+                );
+                let view = tex.create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(wgpu::TextureViewDimension::D2Array),
                     ..Default::default()
-                })
+                });
+                (Some(tex), view)
             }
-            None => sprite_unused.clone(),
+            None => (None, sprite_unused.clone()),
         };
         let sprite_sampler = device.create_sampler(&sprite_sampler_descriptor(1));
         let sprite_nearest = device.create_sampler(&SPRITE_NEAREST);
@@ -5460,6 +5463,7 @@ impl Renderer {
             particle_buffer,
             particle_capacity,
             static_entity_sections: HashMap::default(),
+            static_entity_pool: Vec::new(),
             static_entity_indices,
             static_entity_index_quads,
             entity_batch: EntityBatch::default(),
@@ -5476,6 +5480,7 @@ impl Renderer {
             sprite_unused,
             sprite_arrays: bound_arrays,
             sprite_views,
+            static_entity_texture,
             static_entity_view,
             sprite_views_generation: 0,
             mip_levels,
@@ -8406,6 +8411,13 @@ impl Renderer {
             Some(self.mipmaps + 1),
             self.sprite_arrays,
         );
+        if let Some(tex) = &self.static_entity_texture {
+            self.static_entity_view = tex.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                mip_level_count: Some((self.mipmaps + 1).min(tex.mip_level_count())),
+                ..Default::default()
+            });
+        }
         self.sprite_views_generation = self.sprite_views_generation.wrapping_add(1);
         self.group = terrain_group(
             &self.device,
@@ -11026,11 +11038,16 @@ impl Renderer {
         let mut static_bytes_uploaded = 0;
         let catalog_revision = frame.static_block_entity_stats.snapshot_revision;
         if catalog_revision != self.static_entity_catalog_revision {
-            self.static_entity_sections.retain(|section, _| {
+            for (_, gpu) in self.static_entity_sections.extract_if(|section, _| {
                 static_sections
                     .binary_search_by_key(section, |snapshot| snapshot.section)
-                    .is_ok()
-            });
+                    .is_err()
+            }) {
+                if self.static_entity_pool.len() < 64 {
+                    self.static_entity_pool
+                        .push((gpu.buffer, gpu.origin_buffer, gpu.capacity));
+                }
+            }
             // A section without the room for its buffers (#13624) keeps what it had and is
             // uploaded again on a later frame: the catalog's revision waits for it.
             let mut missed = false;
@@ -11059,13 +11076,38 @@ impl Renderer {
             for snapshot in static_sections {
                 let vertices = snapshot.vertices.len() as u64;
                 if !self.static_entity_sections.contains_key(&snapshot.section) {
-                    let capacity = vertices.next_power_of_two().max(4);
-                    let (Some(origin_buffer), Some(buffer)) = (
-                        origin(&self.device, &self.queue, &snapshot.origin),
-                        vertex_buffer(&self.device, capacity),
-                    ) else {
-                        missed = true;
-                        continue;
+                    let needed_cap = vertices.next_power_of_two().max(4);
+                    let pooled = self
+                        .static_entity_pool
+                        .iter()
+                        .position(|(_, _, cap)| *cap >= vertices)
+                        .or_else(|| (!self.static_entity_pool.is_empty()).then_some(0))
+                        .map(|idx| self.static_entity_pool.swap_remove(idx));
+                    let (buffer, origin_buffer, capacity) = match pooled {
+                        Some((buf, orig_buf, cap)) if cap >= vertices => {
+                            self.queue
+                                .write_buffer(&orig_buf, 0, bytemuck::bytes_of(&snapshot.origin));
+                            (buf, orig_buf, cap)
+                        }
+                        Some((_old_buf, orig_buf, _)) => {
+                            let Some(buf) = vertex_buffer(&self.device, needed_cap) else {
+                                missed = true;
+                                continue;
+                            };
+                            self.queue
+                                .write_buffer(&orig_buf, 0, bytemuck::bytes_of(&snapshot.origin));
+                            (buf, orig_buf, needed_cap)
+                        }
+                        None => {
+                            let (Some(origin_buffer), Some(buffer)) = (
+                                origin(&self.device, &self.queue, &snapshot.origin),
+                                vertex_buffer(&self.device, needed_cap),
+                            ) else {
+                                missed = true;
+                                continue;
+                            };
+                            (buffer, origin_buffer, needed_cap)
+                        }
                     };
                     static_bytes_uploaded += std::mem::size_of_val(&snapshot.origin) as u64;
                     self.static_entity_sections.insert(
@@ -11085,12 +11127,8 @@ impl Renderer {
                     .get_mut(&snapshot.section)
                     .expect("made above");
                 if gpu.origin != snapshot.origin {
-                    let Some(origin_buffer) = origin(&self.device, &self.queue, &snapshot.origin)
-                    else {
-                        missed = true;
-                        continue;
-                    };
-                    gpu.origin_buffer = origin_buffer;
+                    self.queue
+                        .write_buffer(&gpu.origin_buffer, 0, bytemuck::bytes_of(&snapshot.origin));
                     gpu.origin = snapshot.origin;
                     static_bytes_uploaded += std::mem::size_of_val(&snapshot.origin) as u64;
                 }

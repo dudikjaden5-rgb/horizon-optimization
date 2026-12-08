@@ -2032,7 +2032,7 @@ mod tests {
     fn quads(batch: &HudBatch) -> Vec<([f32; 4], [f32; 4])> {
         batch
             .vertices
-            .chunks(6)
+            .chunks(4)
             .map(|q| {
                 let (a, c) = (q[0], q[2]);
                 (
@@ -2665,7 +2665,7 @@ mod tests {
             true,
             0,
         );
-        let bar = b.vertices.len() as u32 - 6..b.vertices.len() as u32;
+        let bar = b.vertices.len() as u32 - 4..b.vertices.len() as u32;
         assert_eq!(span(&b, &bar), (end - 1.0, end, 19.0, 30.0));
     }
     #[test]
@@ -3152,7 +3152,7 @@ mod tests {
             pack.blends,
             [
                 (0..tiles, Blend::PackBlitNative(id)),
-                (tiles..tiles + 6, Blend::PackBlit(id))
+                (tiles..tiles + 4, Blend::PackBlit(id))
             ]
         );
         let quad = &pack.vertices[tiles as usize..];

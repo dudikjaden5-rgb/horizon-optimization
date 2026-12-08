@@ -1,5 +1,5 @@
 //! Region codecs, including lz4-java's block framing (not the LZ4 frame format).
-use flate2::{Compression as Level, Decompress, FlushDecompress, Status};
+use flate2::{Compress, Compression as Level, Decompress, FlushCompress, FlushDecompress, Status};
 use std::{
     io::{self, Read, Write},
     sync::atomic::{AtomicU8, Ordering},
@@ -112,11 +112,7 @@ impl Compression {
                 encoder.write_all(bytes)?;
                 encoder.finish()
             }
-            Self::Zlib => {
-                let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), Level::default());
-                encoder.write_all(bytes)?;
-                encoder.finish()
-            }
+            Self::Zlib => zlib_encode(bytes),
             Self::Lz4 => Ok(encode_lz4(bytes)),
         }
     }
@@ -126,8 +122,36 @@ thread_local! {
     /// This thread's zlib inflater, reset for each chunk instead of a new
     /// one (and its window) allocated every time.
     static INFLATER: std::cell::RefCell<Option<Decompress>> = const { std::cell::RefCell::new(None) };
+    /// This thread's zlib deflater, reset for each chunk instead of allocating
+    /// and zeroing a ~300 KiB ZlibEncoder on every saved chunk.
+    static DEFLATER: std::cell::RefCell<Option<Compress>> = const { std::cell::RefCell::new(None) };
     /// This thread's LZ4 compressed-block scratch, retained between chunk reads.
     static LZ4_BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn zlib_encode(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    DEFLATER.with_borrow_mut(|deflater| {
+        let z = deflater.get_or_insert_with(|| Compress::new(Level::default(), true));
+        z.reset();
+        let mut out = Vec::with_capacity((bytes.len() / 2).max(1024));
+        let start = z.total_in();
+        let mut flush = FlushCompress::None;
+        loop {
+            let at = (z.total_in() - start) as usize;
+            if at == bytes.len() {
+                flush = FlushCompress::Finish;
+            }
+            if out.capacity() - out.len() < 64 {
+                out.reserve(32 << 10);
+            }
+            let status = z
+                .compress_vec(&bytes[at..], &mut out, flush)
+                .map_err(io::Error::other)?;
+            if status == Status::StreamEnd {
+                return Ok(out);
+            }
+        }
+    })
 }
 
 /// The zlib stream in `bytes` decoded onto `output`, at most `max_output`

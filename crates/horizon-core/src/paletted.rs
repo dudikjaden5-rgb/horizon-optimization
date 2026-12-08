@@ -728,6 +728,79 @@ impl PalettedContainer {
             },
         }
     }
+
+    /// Unpacks a 16x16x16 (4,096-entry) container directly into `out` starting at `start`,
+    /// advancing `row_stride` between 16-entry X rows and `layer_stride` between 16-row Y layers.
+    pub fn unpack_strided(
+        &self,
+        out: &mut [u32],
+        start: usize,
+        row_stride: usize,
+        layer_stride: usize,
+    ) {
+        debug_assert_eq!(self.strategy.entries(), 4096);
+        match &self.palette {
+            Palette::Single(value) => {
+                let v = *value;
+                for y in 0..16 {
+                    let y_base = start + y * layer_stride;
+                    for z in 0..16 {
+                        let row = y_base + z * row_stride;
+                        out[row..row + 16].fill(v);
+                    }
+                }
+            }
+            Palette::List(list) if self.bits == 4 => {
+                for y in 0..16 {
+                    let y_base = start + y * layer_stride;
+                    for z in 0..16 {
+                        let row = y_base + z * row_stride;
+                        let mut w = self.words[y * 16 + z];
+                        for cell in &mut out[row..row + 16] {
+                            *cell = list[(w & 15) as usize];
+                            w >>= 4;
+                        }
+                    }
+                }
+            }
+            Palette::List(list) => {
+                let per = 64 / usize::from(self.bits);
+                let m = mask(self.bits);
+                let shift = u32::from(self.bits);
+                let mut idx = 0usize;
+                for &word in &self.words {
+                    let mut w = word;
+                    let count = per.min(4096 - idx);
+                    for _ in 0..count {
+                        let y = idx >> 8;
+                        let z = (idx >> 4) & 15;
+                        let x = idx & 15;
+                        out[start + y * layer_stride + z * row_stride + x] = list[(w & m) as usize];
+                        w >>= shift;
+                        idx += 1;
+                    }
+                }
+            }
+            Palette::Global => {
+                let per = 64 / usize::from(self.bits);
+                let m = mask(self.bits);
+                let shift = u32::from(self.bits);
+                let mut idx = 0usize;
+                for &word in &self.words {
+                    let mut w = word;
+                    let count = per.min(4096 - idx);
+                    for _ in 0..count {
+                        let y = idx >> 8;
+                        let z = (idx >> 4) & 15;
+                        let x = idx & 15;
+                        out[start + y * layer_stride + z * row_stride + x] = (w & m) as u32;
+                        w >>= shift;
+                        idx += 1;
+                    }
+                }
+            }
+        }
+    }
     /// The stored ids through `map`: `out[i] = map[id of entry i]`, in index
     /// order, the id being a palette id for a list palette and the value
     /// itself for the global one (see `palette`). A single-value palette
