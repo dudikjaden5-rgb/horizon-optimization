@@ -450,7 +450,7 @@ impl Game<'_> {
             } else {
                 (&mut *normal, TEXT_POLYGON_OFFSET_OVERLAY)
             };
-            for quad in batch.vertices.as_chunks::<6>().0 {
+            for quad in batch.vertices.as_chunks::<4>().0 {
                 for i in text_display::CORNERS {
                     let v = quad[i];
                     let point =
@@ -458,7 +458,7 @@ impl Game<'_> {
                     out.push(v.world_text_vertex(point.to_array(), layer, light));
                 }
             }
-            self.text_display_vertices += batch.vertices.len() / 6 * 4;
+            self.text_display_vertices += batch.vertices.len();
         }
         self.text_displays = displays;
     }

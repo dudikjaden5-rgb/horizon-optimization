@@ -250,6 +250,7 @@ const HIZ_SPD_SHADER: &str = "
 @group(0) @binding(6) var<uniform> spd_params: vec4<u32>;
 
 var<workgroup> spd_tile: array<f32, 256>;
+var<workgroup> spd_tile_b: array<f32, 64>;
 
 fn spd_sample_src(coord: vec2<i32>, max_coord: vec2<i32>, odd_x: bool, odd_y: bool) -> f32 {
     let base = coord * 2;
@@ -341,15 +342,15 @@ fn hiz_spd(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) 
         if c2.x < dst2_size.x && c2.y < dst2_size.y {
             textureStore(dst2, c2, vec4<f32>(d2, 0.0, 0.0, 0.0));
         }
-        spd_tile[lid.y * 16u + lid.x] = d2;
+        spd_tile_b[lid.y * 8u + lid.x] = d2;
     }
     workgroupBarrier();
 
     if spd_params.x >= 4u && lid.x < 4u && lid.y < 4u {
-        let i = (lid.y * 2u) * 16u + (lid.x * 2u);
+        let i = (lid.y * 2u) * 8u + (lid.x * 2u);
         let d3 = min(
-            min(spd_tile[i], spd_tile[i + 1u]),
-            min(spd_tile[i + 16u], spd_tile[i + 17u]),
+            min(spd_tile_b[i], spd_tile_b[i + 1u]),
+            min(spd_tile_b[i + 8u], spd_tile_b[i + 9u]),
         );
         let c3 = vec2<i32>(wid.xy * 4u + lid.xy);
         let dst3_size = vec2<i32>(textureDimensions(dst3));
@@ -2009,6 +2010,11 @@ mod tests {
         translate_compute_entry(
             HIZ_DOWNSAMPLE_SHADER,
             "hiz_downsample",
+            naga::valid::Capabilities::empty(),
+        );
+        translate_compute_entry(
+            HIZ_SPD_SHADER,
+            "hiz_spd",
             naga::valid::Capabilities::empty(),
         );
         translate_compute_entry(&source(DepthTest::Compute), "cs_box_test", no_early);

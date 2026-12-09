@@ -185,12 +185,12 @@ impl Game<'_> {
                         y + (f32::from(d.y) / 2.0 + 64.0 + 4.0) * scale,
                         0.0,
                     )) * glam::Mat4::from_scale(glam::Vec3::splat(scale * f1));
-                    for quad in temp.vertices.as_chunks::<6>().0 {
-                        let corners = [quad[0], quad[1], quad[2], quad[5]].map(|v| {
+                    for quad in temp.vertices.as_chunks::<4>().0 {
+                        let corners = [quad[0], quad[1], quad[2], quad[3]].map(|v| {
                             let p = tm.transform_point3(glam::Vec3::new(v.pos[0], v.pos[1], 0.0));
                             [p.x, p.y]
                         });
-                        let uvs = [quad[0].uv, quad[1].uv, quad[2].uv, quad[5].uv];
+                        let uvs = [quad[0].uv, quad[1].uv, quad[2].uv, quad[3].uv];
                         batch.quad(corners, uvs, quad[0].color);
                     }
                 }

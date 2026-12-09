@@ -329,7 +329,7 @@ impl Title {
                     }
                 }
                 // Clip list quads, including their UVs, to the content area.
-                for quad in batch.vertices[first..].as_chunks_mut::<6>().0 {
+                for quad in batch.vertices[first..].as_chunks_mut::<4>().0 {
                     let low = quad.iter().map(|v| v.pos[1]).fold(f32::INFINITY, f32::min);
                     let high = quad
                         .iter()

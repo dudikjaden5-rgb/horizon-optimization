@@ -816,8 +816,14 @@ impl SectionMesh {
         if quads_len <= 1 {
             return;
         }
-        let has_tints = self.solid_tints.len() == quads_len;
-        let has_grays = self.solid_grays.len() == quads_len;
+        let has_tints = !self.solid_tints.is_empty();
+        if has_tints {
+            self.solid_tints.resize(quads_len, packed::UNKNOWN_TINT);
+        }
+        let has_grays = !self.solid_grays.is_empty();
+        if has_grays {
+            self.solid_grays.resize(quads_len, 0);
+        }
         let has_sources = !self.solid_sources.is_empty();
         if has_sources {
             self.solid_sources.resize(quads_len, TerrainSource::default());
@@ -3054,6 +3060,19 @@ impl Mesher<'_> {
         self.mesh_reusing_with_unbaked(region, sy, out, scratch, None)
     }
 
+    #[inline]
+    fn padded_border(
+        smooth_lighting: bool,
+        leaf_culling: LeafCullingMode,
+        has_fluids: bool,
+    ) -> i32 {
+        if smooth_lighting || leaf_culling.is_interior() || has_fluids {
+            B
+        } else {
+            1
+        }
+    }
+
     pub fn mesh_reusing_with_unbaked(
         &mut self,
         region: &[[Option<&Chunk>; 3]; 3],
@@ -3143,11 +3162,7 @@ impl Mesher<'_> {
                     })
                 })
             });
-        let border = if self.leaf_culling.is_interior() || has_fluids {
-            B
-        } else {
-            1
-        };
+        let border = Self::padded_border(self.smooth_lighting, self.leaf_culling, has_fluids);
         scratch.padded.fill_with_border(region, sy, border);
         if !self.hidden_states.is_empty() {
             for id in &mut scratch.padded.blocks {
@@ -4254,5 +4269,69 @@ mod quarter_tests {
             .filter(|&&[su, sw]| su > 1 || sw > 1)
             .count();
         assert_eq!(merged_count, 1);
+    }
+
+    #[test]
+    fn greedy_merge_solid_compacts_partial_solid_grays_and_tints() {
+        let mut mesh = SectionMesh::default();
+        let make_north = |x: f32, y: f32, z: f32| {
+            let v = |px: f32, py: f32, u: u16, v: u16| TerrainVertex {
+                pos: [px, py, z],
+                uv: [u, v],
+                layer: OPAQUE_LAYER | 1,
+                light: 0x00F0,
+                color: 0xFF80_8080,
+            };
+            [
+                v(x, y, 0, 0),
+                v(x, y + 1.0, 0, 32768),
+                v(x + 1.0, y + 1.0, 32768, 32768),
+                v(x + 1.0, y, 32768, 0),
+            ]
+        };
+        // Two mergeable opaque quads with grays and tints.
+        mesh.solid.extend(make_north(0.0, 0.0, 1.0));
+        mesh.solid_tints.push(0x112233);
+        mesh.solid_grays.push(0x40);
+        mesh.solid.extend(make_north(1.0, 0.0, 1.0));
+        mesh.solid_tints.push(0x112233);
+        mesh.solid_grays.push(0x40);
+        // Trailing quad (e.g. CTM/mod/fluid) that did not push into solid_tints or solid_grays.
+        mesh.solid.extend(make_north(0.0, 2.0, 2.0));
+
+        mesh.greedy_merge_solid();
+        assert_eq!(mesh.solid.len() / 4, 2);
+        assert_eq!(mesh.solid_grays, vec![0x40, 0]);
+        assert_eq!(mesh.solid_tints, vec![0x112233, packed::UNKNOWN_TINT]);
+    }
+
+    #[test]
+    fn smooth_lighting_requires_full_two_block_border() {
+        assert_eq!(Mesher::padded_border(false, LeafCullingMode::Off, false), 1);
+        assert_eq!(Mesher::padded_border(true, LeafCullingMode::Off, false), B);
+        assert_eq!(
+            Mesher::padded_border(false, LeafCullingMode::SolidAggressive, false),
+            B
+        );
+        assert_eq!(Mesher::padded_border(false, LeafCullingMode::Off, true), B);
+
+        // Verify that smooth_lighting=true populates the outer ring (-2 and 17)
+        // even when Padded is reused after stale data.
+        let mut pad = Padded::default();
+        pad.blocks.fill(999);
+        let center = Chunk::empty(0, 0);
+        let mut west = Chunk::empty(-1, 0);
+        west.set(14, MIN_Y, 0, 42);
+        let mut east = Chunk::empty(1, 0);
+        east.set(1, MIN_Y, 0, 77);
+        let mut region = [[None; 3]; 3];
+        region[1][0] = Some(&west);
+        region[1][1] = Some(&center);
+        region[1][2] = Some(&east);
+
+        let border = Mesher::padded_border(true, LeafCullingMode::Off, false);
+        pad.fill_with_border(&region, 0, border);
+        assert_eq!(pad.blocks[pi(-2, 0, 0)], 42);
+        assert_eq!(pad.blocks[pi(17, 0, 0)], 77);
     }
 }

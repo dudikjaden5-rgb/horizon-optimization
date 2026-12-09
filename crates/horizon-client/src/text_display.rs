@@ -503,12 +503,12 @@ fn transformed_bounds(
     (min, max)
 }
 
-/// The corners of each six-vertex `HudBatch` quad that `draw` fills, in the
+/// The corners of each four-vertex `HudBatch` quad that `draw` fills, in the
 /// order the world draws them: `Font`'s glyphs go top left, bottom left,
 /// bottom right, top right, so under `Lines::pose` they wind
 /// counter-clockwise on the side the text reads from, the face the culled
 /// `TEXT_POLYGON_OFFSET` and `TEXT_SEE_THROUGH` keep.
-pub const CORNERS: [usize; 4] = [5, 2, 1, 0];
+pub const CORNERS: [usize; 4] = [3, 2, 1, 0];
 
 /// `TextDisplayRenderer.submitInner` after its `translate(1 - width / 2,
 /// -height, 0)`: the background and each line, in text units, each quad's

@@ -47,11 +47,11 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         text_display::draw(&mut batch, &atlas, &d, &lines, default_background);
         let quads: Vec<Value> = batch
             .vertices
-            .as_chunks::<6>()
+            .as_chunks::<4>()
             .0
             .iter()
             .map(|q| {
-                let corners: Vec<Value> = [0, 1, 2, 5]
+                let corners: Vec<Value> = [0, 1, 2, 3]
                     .map(|i| {
                         let v = q[i];
                         let [r, g, b, a] = v.color.to_le_bytes().map(u32::from);

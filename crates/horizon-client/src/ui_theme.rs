@@ -912,7 +912,7 @@ mod tests {
         draw_boot(&atlas, &mut batch, &[]);
         // The first quad is the pure black backdrop over the frame's panorama.
         let (w, h) = (batch.width, batch.height);
-        let bg = &batch.vertices[..6];
+        let bg = &batch.vertices[..4];
         assert!(bg.iter().all(|v| v.color == 0xFF00_0000));
         assert!(bg.iter().all(|v| v.pos[0] == 0.0 || v.pos[0] == w));
         assert!(bg.iter().all(|v| v.pos[1] == 0.0 || v.pos[1] == h));

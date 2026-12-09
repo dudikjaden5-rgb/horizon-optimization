@@ -51,7 +51,7 @@ fn assert_icon(batch: &HudBatch, x: f32, y: f32, foil: bool, damaged: bool) {
         "count decoration at ({x}, {y})"
     );
     // A wooden pickaxe has 59 durability: damage 7 leaves an 11-pixel bar.
-    let bar = batch.vertices.windows(6).any(|vertices| {
+    let bar = batch.vertices.windows(4).any(|vertices| {
         let min_x = vertices
             .iter()
             .map(|v| v.pos[0])

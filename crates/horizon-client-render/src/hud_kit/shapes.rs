@@ -29,7 +29,7 @@
 //! // Fade the sector in and slide it: only what was drawn since `start` changes.
 //! batch.alpha_since(start, 0.5);
 //! batch.translate_since(start, 0.0, 2.0);
-//! assert_eq!(batch.vertices.len() % 6, 0);
+//! assert_eq!(batch.vertices.len() % 4, 0);
 //! assert_eq!(shapes::arc_segments(TAU, 70.0), 110);
 //! ```
 use crate::hud::{HudAtlas, HudBatch, HudVertex};

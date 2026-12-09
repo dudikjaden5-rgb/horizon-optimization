@@ -1714,12 +1714,11 @@ impl Font {
         unihex: &mut HashMap<UnihexKey, Arc<HexTable>>,
         c: char,
     ) -> Glyph {
-        if c.is_ascii()
-            && let Some(g) = set.ascii[c as usize]
-        {
-            return g;
-        }
-        if let Some(g) = set.glyphs.get(&c) {
+        if c.is_ascii() {
+            if let Some(g) = set.ascii[c as usize] {
+                return g;
+            }
+        } else if let Some(g) = set.glyphs.get(&c) {
             return *g;
         }
         let was_full = std::mem::replace(&mut region.full, false);

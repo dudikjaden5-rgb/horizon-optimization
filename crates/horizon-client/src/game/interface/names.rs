@@ -846,14 +846,14 @@ impl Game<'_> {
                 );
             }
 
-            for (i, quad) in batch.vertices.as_chunks::<6>().0.iter().enumerate() {
-                let shift = if i * 6 < behind {
+            for (i, quad) in batch.vertices.as_chunks::<4>().0.iter().enumerate() {
+                let shift = if i * 4 < behind {
                     away
                 } else {
                     glam::Vec3::ZERO
                 };
                 // The corners from the bottom left, as the world draws quads.
-                for v in [quad[5], quad[2], quad[1], quad[0]] {
+                for v in [quad[3], quad[2], quad[1], quad[0]] {
                     out.push(v.world_text_vertex(
                         (at(v.pos[0], v.pos[1]) + shift).to_array(),
                         text_layer,

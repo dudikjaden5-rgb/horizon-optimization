@@ -1260,7 +1260,7 @@ mod background_tests {
         draw_background(&mut batch, &atlas, false);
         assert_eq!(
             batch.vertices.len(),
-            6,
+            4,
             "only the menu overlay covers the panorama"
         );
         assert!(batch.vertices.iter().all(|v| v.color >> 24 == 160));

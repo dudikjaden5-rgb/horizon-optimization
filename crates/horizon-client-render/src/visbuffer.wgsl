@@ -123,7 +123,8 @@ struct VisCutoutOut {
         return out;
     }
     let position = bitcast<vec3<f32>>(s.c.p);
-    let uv = vec2(s.c.r.x & 0xffffu, s.c.r.x >> 16u);
+    let raw_uv = vec2(s.c.r.x & 0xffffu, s.c.r.x >> 16u);
+    let uv = select(raw_uv, raw_uv << vec2(10u), s.c.greedy_uv);
     let light = vec2((s.c.r.y >> 16u) & 0xffu, s.c.r.y >> 24u);
     let pos = position + origin.xyz;
     out.clip = fade_depth(globals.view_proj * vec4(pos, 1.0), origin.w);

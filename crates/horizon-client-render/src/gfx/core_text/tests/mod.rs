@@ -216,11 +216,11 @@ fn translated_world_text_binds_real_pages_in_normal_offset_and_see_through_runs(
     }
     let vertices: Vec<_> = batch
         .vertices
-        .as_chunks::<6>()
+        .as_chunks::<4>()
         .0
         .iter()
         .flat_map(|quad| {
-            [5, 2, 1, 0].map(|i| {
+            [3, 2, 1, 0].map(|i| {
                 let v = quad[i];
                 v.world_text_vertex([v.pos[0] * 0.5 - 1.0, 1.0 - v.pos[1], 0.5], 0, 0)
             })

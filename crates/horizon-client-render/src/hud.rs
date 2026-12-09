@@ -1911,7 +1911,7 @@ fn stamp_text_effect(vertices: &mut [HudVertex], effect: crate::font::PageGlyph)
     let r = effect.glyph.rect.unwrap();
     let uv = [[r.u1, r.v0], [r.u1, r.v1], [r.u0, r.v1], [r.u0, r.v0]];
     for (i, v) in vertices.iter_mut().enumerate() {
-        v.glint_uv = uv[[0, 1, 2, 0, 2, 3][i % 6]];
+        v.glint_uv = uv[i & 3];
         v.set_font_page(effect.page);
     }
 }
@@ -3911,7 +3911,7 @@ impl HudRenderer {
             Some((wgpu::CompareFunction::Always, false)),
         );
         let invert_pipeline = create("HUD crosshair", GUI_INVERT, "fs_crosshair", None);
-        let additive_pipeline = create("HUD text highlight", GUI_ADDITIVE, "fs_plain", None);
+        let additive_pipeline = create("HUD text highlight", GUI_ADDITIVE, "fs_main", None);
         let add = GUI_ADD;
         let channel_delta = |label, operation| {
             create(
@@ -4482,6 +4482,32 @@ mod tests {
         let expected = horizon_client_input::window::GuiSize::new([960, 720], 0, false);
         assert_eq!(batch.scale, expected.scale as f32);
         assert_eq!([batch.width, batch.height], expected.size.map(|v| v as f32));
+    }
+
+    #[test]
+    fn stamp_text_effect_uses_four_vertex_quad_corners() {
+        let mut verts = [<HudVertex as bytemuck::Zeroable>::zeroed(); 4];
+        let r = Rect {
+            u0: 0.1,
+            v0: 0.2,
+            u1: 0.3,
+            v1: 0.4,
+            w: 4,
+            h: 4,
+        };
+        let effect = crate::font::PageGlyph {
+            glyph: crate::font::Glyph {
+                rect: Some(r),
+                ..Default::default()
+            },
+            page: 7,
+        };
+        stamp_text_effect(&mut verts, effect);
+        assert_eq!(
+            verts.map(|v| v.glint_uv),
+            [[0.3, 0.2], [0.3, 0.4], [0.1, 0.4], [0.1, 0.2]]
+        );
+        assert!(verts.iter().all(|v| v.text == NATIVE_HUD_TEXT + 7));
     }
     #[test]
     fn animated_texture_metadata_ignores_trailing_pack_signature() {

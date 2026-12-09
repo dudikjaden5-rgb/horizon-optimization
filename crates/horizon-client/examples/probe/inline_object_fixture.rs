@@ -49,8 +49,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         } else {
             batch.text_styled(&atlas, &text, x, y, color, shadow);
         }
-        writeln!(out, "{}", batch.vertices.len() / 6)?;
-        for quad in batch.vertices.as_chunks::<6>().0 {
+        writeln!(out, "{}", batch.vertices.len() / 4)?;
+        for quad in batch.vertices.as_chunks::<4>().0 {
             let v = quad[0];
             let [r, g, b, a] = v.color.to_le_bytes().map(u32::from);
             writeln!(

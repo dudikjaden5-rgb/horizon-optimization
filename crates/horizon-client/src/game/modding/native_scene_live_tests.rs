@@ -284,7 +284,7 @@ fn textured_faces_use_the_real_atlas_and_share_the_scene_clip_and_depth() {
             Ok(())
         );
         assert!(
-            batch.vertices.len() > 6,
+            batch.vertices.len() > 4,
             "faces and block share the same run"
         );
         assert_eq!(
@@ -296,7 +296,7 @@ fn textured_faces_use_the_real_atlas_and_share_the_scene_clip_and_depth() {
         );
         let sprite = game.gui.atlas.sprites["block/water_still"];
         let pos = [[70.0, 40.0], [50.0, 40.0], [50.0, 60.0], [70.0, 60.0]];
-        for (v, i) in batch.vertices[..6].iter().zip([0, 1, 2, 0, 2, 3]) {
+        for (v, i) in batch.vertices[..4].iter().zip([0, 1, 2, 3]) {
             assert_eq!(v.pos, pos[i]);
             assert_eq!(v.color, 0xA0FF_8010);
             assert_eq!(v.depth, 1.0, "the rear face is farthest");
@@ -304,7 +304,7 @@ fn textured_faces_use_the_real_atlas_and_share_the_scene_clip_and_depth() {
             assert!((v.uv[0] - ((1.0 - u) * sprite.u0 + u * sprite.u1)).abs() < 1e-6);
             assert!((v.uv[1] - ((1.0 - w) * sprite.v0 + w * sprite.v1)).abs() < 1e-6);
         }
-        assert!(batch.vertices[6..].iter().all(|v| v.depth < 1.0));
+        assert!(batch.vertices[4..].iter().all(|v| v.depth < 1.0));
         assert_eq!(game.live_scenes.borrow().len(), 0);
     });
 }
@@ -385,7 +385,7 @@ fn invalid_textured_faces_do_not_touch_the_batch_or_keep_or_advance_a_scene() {
                 ),
                 Err(SceneWithQuadsError::Scene(SceneError::TooManyScenes))
             );
-            assert_eq!(batch.vertices.len(), before + 6);
+            assert_eq!(batch.vertices.len(), before + 4);
         }
         assert_eq!(game.scene_tick("", 4), Some(0));
         assert_eq!(game.scene_tick("", 5), None);
@@ -400,7 +400,7 @@ fn invalid_textured_faces_do_not_touch_the_batch_or_keep_or_advance_a_scene() {
             ),
             Ok(())
         );
-        assert_eq!(batch.vertices.len(), before + 6);
+        assert_eq!(batch.vertices.len(), before + 4);
         assert_eq!(game.scene_tick("", 4), Some(1));
     });
 }

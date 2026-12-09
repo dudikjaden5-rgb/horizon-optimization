@@ -2397,7 +2397,7 @@ mod tests {
         for (hovered, u0) in [(false, 0.0), (true, 0.25)] {
             let mut batch = HudBatch::scratch([320, 240]);
             draw_book_button(&mut batch, &atlas, 5.0, 7.0, hovered);
-            assert_eq!(batch.vertices.len(), 6);
+            assert_eq!(batch.vertices.len(), 4);
             assert_eq!(batch.vertices[0].pos, [5.0, 7.0]);
             assert_eq!(batch.vertices[0].uv, [u0, 0.0]);
             assert_eq!(batch.vertices[2].pos, [25.0, 25.0]);

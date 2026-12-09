@@ -30,8 +30,8 @@ const ITEM: Glue = Glue {
             Normal = vec3((ivec3(bits, bits >> 8, bits >> 16) & 255) - 127) / 127.0;",
     // The GUI path sorts faces itself and has no depth attachment.
     finish: "",
-    // `HudBatch::quad_3d` emits corners 0, 1, 2, 0, 2, 3.
-    vertex_id: "(int(gl_VertexIndex) / 6) * 4 + (int(gl_VertexIndex) % 6 < 3 ? int(gl_VertexIndex) % 6 : (int(gl_VertexIndex) % 6 == 3 ? 0 : int(gl_VertexIndex) % 6 - 2))",
+    // `HudBatch::quad_3d` emits 4 corners per quad, drawn indexed.
+    vertex_id: "int(gl_VertexIndex)",
 };
 
 /// `ModelFeatureRenderer.prepareModel`: pose and colour before the cardinal shade, and

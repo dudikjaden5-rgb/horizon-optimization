@@ -1829,9 +1829,9 @@ impl Game<'_> {
                         // translates by 0.1 in text space: -0.025 - 0.1.
                         -0.125,
                     )) * glam::Mat4::from_scale(glam::Vec3::new(f1, f1, 1.0));
-                    for (i, quad) in text_batch.vertices.as_chunks::<6>().0.iter().enumerate() {
-                        let z_shift = if i * 6 < behind { 0.0005 } else { -0.0005 };
-                        for v in [quad[5], quad[2], quad[1], quad[0]] {
+                    for (i, quad) in text_batch.vertices.as_chunks::<4>().0.iter().enumerate() {
+                        let z_shift = if i * 4 < behind { 0.0005 } else { -0.0005 };
+                        for v in [quad[3], quad[2], quad[1], quad[0]] {
                             out.push(Vertex {
                                 normal: [0; 4],
                                 pos: m

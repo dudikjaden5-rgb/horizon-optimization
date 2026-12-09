@@ -1941,12 +1941,12 @@ mod preview_tests {
         }
         // Its centre is outside this scissor; the visible part must still be drawn.
         batch.depth_since(0, [1.0, 0.0, 2.0, 1.0]);
-        assert_eq!(batch.vertices.len(), 12);
-        let shield = &batch.vertices[..6];
-        let arm = &batch.vertices[6..];
+        assert_eq!(batch.vertices.len(), 8);
+        let shield = &batch.vertices[..4];
+        let arm = &batch.vertices[4..];
         assert!(shield[0].depth < arm[0].depth);
         assert!(shield[2].depth > arm[2].depth);
-        assert_eq!(batch.runs(), vec![(0..12, Blend::Depth([1, 0, 1, 1]))]);
+        assert_eq!(batch.runs(), vec![(0..8, Blend::Depth([1, 0, 1, 1]))]);
     }
 
     #[test]

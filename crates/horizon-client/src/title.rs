@@ -4393,13 +4393,13 @@ mod classic_tests {
         assert_eq!(batch.vertices[0].pos, [cx - 128.0, 30.0]);
         assert_eq!(batch.vertices[2].pos, [cx + 128.0, 74.0]);
         assert_eq!(batch.vertices[2].uv, [1.0, 44.0 / 64.0]);
-        assert_eq!(batch.vertices[6].pos, [cx - 64.0, 67.0]);
-        assert_eq!(batch.vertices[8].pos, [cx + 64.0, 81.0]);
-        assert_eq!(batch.vertices[8].uv, [1.0, 14.0 / 16.0]);
+        assert_eq!(batch.vertices[4].pos, [cx - 64.0, 67.0]);
+        assert_eq!(batch.vertices[6].pos, [cx + 64.0, 81.0]);
+        assert_eq!(batch.vertices[6].uv, [1.0, 14.0 / 16.0]);
         for i in 0..4 {
             let quad = batch
                 .vertices
-                .as_chunks::<6>()
+                .as_chunks::<4>()
                 .0
                 .iter()
                 .find(|quad| quad[0].uv == [0.25 + i as f32 * 0.125, 0.0])
@@ -4411,7 +4411,7 @@ mod classic_tests {
             assert!(quad.iter().all(|v| v.color == u32::MAX));
         }
         assert!(
-            batch.vertices[12..]
+            batch.vertices[8..]
                 .iter()
                 .any(|v| v.color == rgba(255, 255, 0, 255))
         );

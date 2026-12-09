@@ -147,8 +147,10 @@ fn zlib_encode(bytes: &[u8]) -> io::Result<Vec<u8>> {
             let status = z
                 .compress_vec(&bytes[at..], &mut out, flush)
                 .map_err(io::Error::other)?;
-            if status == Status::StreamEnd {
-                return Ok(out);
+            match status {
+                Status::StreamEnd => return Ok(out),
+                Status::BufError => out.reserve(32 << 10),
+                Status::Ok => {}
             }
         }
     })

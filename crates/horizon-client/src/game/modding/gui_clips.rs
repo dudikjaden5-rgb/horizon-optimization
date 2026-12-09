@@ -215,7 +215,7 @@ mod dispatch_tests {
         assert_eq!(*REFUSED.lock().unwrap(), [Err(GuiClipRefusal::NoneOpen)]);
         let inside = |color: u32, [x0, y0, x1, y1]: [f32; 4]| {
             let quads: Vec<_> = batch.vertices.iter().filter(|v| v.color == color).collect();
-            assert_eq!(quads.len(), 6, "{color:x}");
+            assert_eq!(quads.len(), 4, "{color:x}");
             assert!(
                 quads
                     .iter()
@@ -223,6 +223,6 @@ mod dispatch_tests {
             );
         };
         inside(batch.vertices[0].color, [10.0, 10.0, 15.0, 15.0]);
-        inside(batch.vertices[6].color, [20.0, 20.0, 24.0, 24.0]);
+        inside(batch.vertices[4].color, [20.0, 20.0, 24.0, 24.0]);
     }
 }

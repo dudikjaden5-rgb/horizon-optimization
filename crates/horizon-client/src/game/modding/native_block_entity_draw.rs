@@ -1107,10 +1107,10 @@ impl Game<'_> {
         self.text_patches.borrow_mut().append(&mut batch.patches);
         let light = if glowing { 240 | 240 << 8 } else { draw.light };
         let pose = draw.pose();
-        for (i, quad) in batch.vertices.as_chunks::<6>().0.iter().enumerate() {
+        for (i, quad) in batch.vertices.as_chunks::<4>().0.iter().enumerate() {
             // The text sits a hair in front of its outline, as a sign's does
             // (`TEXT_OVER_OUTLINE`): one mesh, so no polygon offset.
-            let lift = if outline.is_some() && i * 6 >= front {
+            let lift = if outline.is_some() && i * 4 >= front {
                 TEXT_OVER_OUTLINE
             } else {
                 0.0
