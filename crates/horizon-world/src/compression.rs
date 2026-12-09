@@ -149,7 +149,10 @@ fn zlib_encode(bytes: &[u8]) -> io::Result<Vec<u8>> {
                 .map_err(io::Error::other)?;
             match status {
                 Status::StreamEnd => return Ok(out),
-                Status::BufError => out.reserve(32 << 10),
+                Status::BufError => {
+                    let spare = out.capacity() - out.len();
+                    out.reserve(spare.saturating_add(32 << 10));
+                }
                 Status::Ok => {}
             }
         }

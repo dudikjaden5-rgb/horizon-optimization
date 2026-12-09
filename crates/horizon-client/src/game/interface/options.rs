@@ -833,10 +833,12 @@ impl Game<'_> {
             return;
         }
         let limit = self.framerate_limit();
-        let refresh_hz = self
-            .debug_refresh_rate()
-            .map_or(60, |mhz| (mhz.saturating_add(500) / 1000) as i32);
-        if self.settings.vsync && self.window.is_some() && limit >= refresh_hz {
+        if vsync_bypasses_limiter(
+            self.settings.vsync,
+            self.window.is_some(),
+            limit,
+            self.debug_refresh_rate(),
+        ) {
             return;
         }
         match self.settings.horizon.pacing {
@@ -1097,5 +1099,40 @@ mod controller_context_tests {
             detected_controller_style(None, GlyphStyle::PlayStation),
             GlyphStyle::PlayStation
         );
+    }
+}
+
+fn vsync_bypasses_limiter(
+    vsync: bool,
+    has_window: bool,
+    limit: i32,
+    refresh_mhz: Option<u32>,
+) -> bool {
+    let Some(mhz) = refresh_mhz else {
+        return false;
+    };
+    let refresh_hz = (mhz.saturating_add(500) / 1000) as i32;
+    vsync && has_window && limit >= refresh_hz && refresh_hz > 0
+}
+
+#[cfg(test)]
+mod vsync_limiter_tests {
+    use super::vsync_bypasses_limiter;
+
+    #[test]
+    fn unknown_refresh_rate_never_bypasses_frame_limiter() {
+        assert!(!vsync_bypasses_limiter(true, true, 60, None));
+        assert!(!vsync_bypasses_limiter(true, true, 120, None));
+        assert!(!vsync_bypasses_limiter(true, true, 240, None));
+    }
+
+    #[test]
+    fn known_refresh_rate_bypasses_only_when_vsync_window_and_limit_at_or_above_refresh() {
+        assert!(vsync_bypasses_limiter(true, true, 60, Some(60_000)));
+        assert!(vsync_bypasses_limiter(true, true, 144, Some(143_998)));
+        assert!(!vsync_bypasses_limiter(true, true, 60, Some(144_000)));
+        assert!(!vsync_bypasses_limiter(false, true, 144, Some(144_000)));
+        assert!(!vsync_bypasses_limiter(true, false, 144, Some(144_000)));
+        assert!(!vsync_bypasses_limiter(true, true, 60, Some(0)));
     }
 }

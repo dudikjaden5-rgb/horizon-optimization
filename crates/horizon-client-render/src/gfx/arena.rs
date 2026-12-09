@@ -374,6 +374,14 @@ impl Arena {
         let pages = self.pages.iter().enumerate();
         pages.filter_map(|(i, p)| Some((i as u32, &p.as_ref()?.buffer)))
     }
+    pub fn has_host_page(&self) -> bool {
+        self.pages
+            .iter()
+            .any(|p| p.as_ref().is_some_and(|p| p.host))
+    }
+    pub fn live_page_count(&self) -> usize {
+        self.pages.iter().filter(|p| p.is_some()).count()
+    }
     pub fn buffer(&self, page: u32) -> &wgpu::Buffer {
         &self.pages[page as usize]
             .as_ref()

@@ -31,7 +31,7 @@ struct Globals {
     // The sunrise fan's 16 triangles (gfx/sunrise_fan.rs): xyz the apex weight's normal, w the
     // triangle's volume with the camera; then each rim vertex's normal against the apex.
     sunrise_fan: array<vec4<f32>, 32>,
-    // x: Options.textureFiltering (0 none, 1 RGSS, 2 anisotropic), y: the sprite arrays' width
+    // x: Options.textureFiltering (0 nearest, 1 RGSS, 2 anisotropic, 3 fast nearest), y: the sprite arrays' width
     // in texels (vanilla's TextureSize), z: the mip level at which a sprite is one texel when
     // the views reach it, else 0 (`rotated_grid`), w: log2(y) for `rotated_grid` and `sample_nearest`.
     filtering: vec4<f32>,

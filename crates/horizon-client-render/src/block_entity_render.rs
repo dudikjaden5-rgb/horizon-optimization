@@ -1748,6 +1748,14 @@ pub struct StaticBlockEntityBaker {
 
 impl StaticBlockEntityBaker {
     pub fn load(root: &ResourceRoot, registry: &BlockRegistry) -> Result<Self> {
+        Self::load_with_budget(root, registry, crate::sprites::texture_budget())
+    }
+
+    pub fn load_with_budget(
+        root: &ResourceRoot,
+        registry: &BlockRegistry,
+        budget: u64,
+    ) -> Result<Self> {
         let raw = std::fs::read(root.prepared().join("entity-models.json"))?;
         let all: Value = serde_json::from_slice(&raw)?;
         let models: HashMap<&'static str, ModelPart> = MODELS
@@ -1769,7 +1777,7 @@ impl StaticBlockEntityBaker {
             };
             let _ = entity_sprites.insert(&key);
         }
-        entity_sprites.finish();
+        entity_sprites.finish_with_budget(budget);
         entity_sprites.pixels.shrink_to_fit();
         let texture_layers = u32::try_from(entity_sprites.count())?;
         let mut baker = Self::from_shapes(

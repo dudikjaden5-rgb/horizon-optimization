@@ -4175,12 +4175,63 @@ struct Quad {
         ] {
             let module = naga::front::wgsl::parse_str(&src)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-            naga::valid::Validator::new(
+            let info = naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
                 naga::valid::Capabilities::SUBGROUP,
             )
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+
+            for ep in module
+                .entry_points
+                .iter()
+                .filter(|ep| ep.stage == naga::ShaderStage::Compute)
+            {
+                let stage = ep.stage;
+                let entry_name = &ep.name;
+
+                let mut hlsl = String::new();
+                naga::back::hlsl::Writer::new(
+                    &mut hlsl,
+                    &naga::back::hlsl::Options {
+                        shader_model: naga::back::hlsl::ShaderModel::V6_0,
+                        ..Default::default()
+                    },
+                    &naga::back::hlsl::PipelineOptions {
+                        entry_point: Some((stage, entry_name.clone())),
+                    },
+                )
+                .write(&module, &info, None)
+                .unwrap_or_else(|e| panic!("{entry_name} HLSL: {e}"));
+                assert!(!hlsl.is_empty());
+
+                let (msl, _) = naga::back::msl::write_string(
+                    &module,
+                    &info,
+                    &naga::back::msl::Options {
+                        fake_missing_bindings: true,
+                        ..Default::default()
+                    },
+                    &naga::back::msl::PipelineOptions {
+                        entry_point: Some((stage, entry_name.clone())),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_or_else(|e| panic!("{entry_name} MSL: {e}"));
+                assert!(!msl.is_empty());
+
+                let spv = naga::back::spv::write_vec(
+                    &module,
+                    &info,
+                    &naga::back::spv::Options::default(),
+                    Some(&naga::back::spv::PipelineOptions {
+                        shader_stage: stage,
+                        entry_point: entry_name.clone(),
+                    }),
+                )
+                .unwrap_or_else(|e| panic!("{entry_name} SPIR-V: {e}"));
+                assert!(!spv.is_empty());
+            }
         }
     }
 }

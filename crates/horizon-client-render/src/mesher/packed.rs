@@ -293,11 +293,29 @@ pub fn pack_quad_with_size_and_grays(
     };
     debug_assert!((0..4).all(|c| {
         let (a, b) = (packed_vertex(&words, c), quad[c]);
+        let uv_scaled = packed_vertex_uv(&words, c);
+        let us = (select >> (2 * c)) & 1;
+        let vs = (select >> (2 * c + 1)) & 1;
+        let u_scale = if !greedy || us == 0 {
+            1.0
+        } else if uv_swap {
+            size_w as f32
+        } else {
+            size_u as f32
+        };
+        let v_scale = if !greedy || vs == 0 {
+            1.0
+        } else if uv_swap {
+            size_u as f32
+        } else {
+            size_w as f32
+        };
         a.pos == b.pos
             && a.layer == b.layer
             && a.light == b.light
             && a.color == b.color
-            && (greedy || a.uv == b.uv)
+            && a.uv == b.uv
+            && uv_scaled == [b.uv[0] as f32 / 32768.0 * u_scale, b.uv[1] as f32 / 32768.0 * v_scale]
     }));
     Some(words)
 }
@@ -370,6 +388,25 @@ pub fn packed_vertex(words: &[u32; 6], corner: usize) -> TerrainVertex {
         light,
         color: r | gr << 8 | b << 16 | alpha,
     }
+}
+
+/// Unpacked normalized `[u, v]` for `corner`, including `GREEDY` tile scaling as `terrain.wgsl`
+/// computes it (`packed_corner`).
+pub fn packed_vertex_uv(words: &[u32; 6], corner: usize) -> [f32; 2] {
+    let [_, _, w2, w3, w4, w5] = *words;
+    let greedy = (w5 & GREEDY) != 0;
+    let size_u = if greedy { (w3 >> 28 & 15) + 1 } else { 1 };
+    let size_w = if greedy { (w4 >> 24 & 15) + 1 } else { 1 };
+    let select = w2 >> 24;
+    let i = corner as u32;
+    let us = select >> (2 * i) & 1;
+    let vs = select >> (2 * i + 1) & 1;
+    let uv_swap = greedy && (w4 & (1 << 28)) != 0;
+    let u_scale = if uv_swap { size_w } else { size_u };
+    let v_scale = if uv_swap { size_u } else { size_w };
+    let u = (w2 >> (6 * us) & 63) * if us == 1 { u_scale } else { 1 };
+    let v = (w2 >> (12 + 6 * vs) & 63) * if vs == 1 { v_scale } else { 1 };
+    [u as f32 / 32.0, v as f32 / 32.0]
 }
 
 /// The compact layout of sorted solid quads with their tints (`SectionMesh::packed`), or
@@ -702,10 +739,16 @@ mod tests {
         for (c, expected) in q.iter().enumerate() {
             let decoded = packed_vertex(&words, c);
             assert_eq!(decoded.pos, expected.pos);
+            assert_eq!(decoded.uv, expected.uv);
             assert_eq!(decoded.layer, expected.layer);
             assert_eq!(decoded.light, expected.light);
             assert_eq!(decoded.color, expected.color);
         }
+        // Corner 0: (0,0), Corner 1: (3, 0) along Z -> u_scale = size_u = 2? Wait: corners[1] has uv=[32768, 0] and pos=[2,4,3] (du=2), so u_scale=2, v_scale=3!
+        assert_eq!(packed_vertex_uv(&words, 0), [0.0, 0.0]);
+        assert_eq!(packed_vertex_uv(&words, 1), [2.0, 0.0]);
+        assert_eq!(packed_vertex_uv(&words, 2), [2.0, 3.0]);
+        assert_eq!(packed_vertex_uv(&words, 3), [0.0, 3.0]);
     }
 
     #[test]

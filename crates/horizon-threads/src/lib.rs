@@ -208,37 +208,124 @@ fn workers_for(cores: usize, performance: impl FnOnce() -> Option<usize>) -> usi
         .max(1)
 }
 
-#[cfg(target_os = "linux")]
-fn physical_cores() -> Option<usize> {
-    static CACHED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-    *CACHED.get_or_init(|| {
-        use std::collections::HashSet;
-        let mut seen = HashSet::new();
-        let mut cpu_idx = 0;
-        loop {
-            let base = format!("/sys/devices/system/cpu/cpu{cpu_idx}/topology");
-            let list = std::fs::read_to_string(format!("{base}/core_cpus_list"))
-                .or_else(|_| std::fs::read_to_string(format!("{base}/thread_siblings_list")));
-            match list {
-                Ok(content) => {
-                    let trimmed = content.trim();
-                    if !trimmed.is_empty() {
-                        seen.insert(trimmed.to_string());
-                    }
-                    cpu_idx += 1;
-                }
-                Err(_) => break,
+#[cfg(any(target_os = "linux", test))]
+fn is_cpu_online(cpu_dir: &std::path::Path) -> bool {
+    match std::fs::read_to_string(cpu_dir.join("online")) {
+        Ok(content) => content.trim() != "0",
+        Err(_) => true,
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_core_cpus_list(cpu_dir: &std::path::Path) -> Option<String> {
+    let topology = cpu_dir.join("topology");
+    let content = std::fs::read_to_string(topology.join("core_cpus_list"))
+        .or_else(|_| std::fs::read_to_string(topology.join("thread_siblings_list")))
+        .ok()?;
+    let trimmed = content.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_cpu_list(content: &str) -> Option<std::collections::HashSet<usize>> {
+    let mut cpus = std::collections::HashSet::new();
+    for part in content.trim().split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((start, end)) = part.split_once('-') {
+            let start: usize = start.trim().parse().ok()?;
+            let end: usize = end.trim().parse().ok()?;
+            if start > end {
+                return None;
+            }
+            cpus.extend(start..=end);
+        } else {
+            cpus.insert(part.parse().ok()?);
+        }
+    }
+    (!cpus.is_empty()).then_some(cpus)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn physical_cores_in(sys_cpu_dir: &std::path::Path) -> Option<usize> {
+    use std::collections::HashSet;
+    let entries = std::fs::read_dir(sys_cpu_dir).ok()?;
+    let mut seen = HashSet::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let Some(suffix) = name_str.strip_prefix("cpu") else {
+            continue;
+        };
+        if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let cpu_dir = entry.path();
+        if !is_cpu_online(&cpu_dir) {
+            continue;
+        }
+        if let Some(list) = read_core_cpus_list(&cpu_dir) {
+            seen.insert(list);
+        }
+    }
+    (!seen.is_empty()).then_some(seen.len())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn performance_cores_in(sys_devices_dir: &std::path::Path) -> Option<usize> {
+    use std::collections::HashSet;
+    let sys_cpu_dir = sys_devices_dir.join("system/cpu");
+    if let Ok(content) = std::fs::read_to_string(sys_devices_dir.join("cpu_core/cpus"))
+        && let Some(p_cpus) = parse_cpu_list(&content)
+        && let Ok(entries) = std::fs::read_dir(&sys_cpu_dir)
+    {
+        let mut seen_p_cores = HashSet::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let Some(suffix) = name_str.strip_prefix("cpu") else {
+                continue;
+            };
+            let Ok(cpu_idx) = suffix.parse::<usize>() else {
+                continue;
+            };
+            if !p_cpus.contains(&cpu_idx) {
+                continue;
+            }
+            let cpu_dir = entry.path();
+            if !is_cpu_online(&cpu_dir) {
+                continue;
+            }
+            if let Some(list) = read_core_cpus_list(&cpu_dir) {
+                seen_p_cores.insert(list);
             }
         }
-        (!seen.is_empty()).then_some(seen.len())
-    })
+        if !seen_p_cores.is_empty() {
+            return Some(seen_p_cores.len());
+        }
+    }
+
+    physical_cores_in(&sys_cpu_dir)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+fn physical_cores() -> Option<usize> {
+    static CACHED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| physical_cores_in(std::path::Path::new("/sys/devices/system/cpu")))
 }
 
 /// The machine's performance cores:
 /// - on Apple silicon via `hw.perflevel0.physicalcpu`
-/// - on Linux by comparing max frequencies in `/sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq`
-///   (Intel Alder Lake, Raptor Lake, Meteor Lake, big.LITTLE ARM), falling back to physical core
-///   count from sysfs topology on homogeneous SMT CPUs
+/// - on Linux by checking `/sys/devices/cpu_core/cpus` for Intel hybrid CPUs and deduplicating
+///   online CPUs by `core_cpus_list`, falling back to physical core count from sysfs topology on
+///   homogeneous SMT / AMD X3D CPUs
 #[cfg(target_vendor = "apple")]
 fn performance_cores() -> Option<usize> {
     let mut count: libc::c_int = 0;
@@ -259,41 +346,7 @@ fn performance_cores() -> Option<usize> {
 #[cfg(target_os = "linux")]
 fn performance_cores() -> Option<usize> {
     static CACHED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-    *CACHED.get_or_init(|| {
-        // Read max frequencies across CPUs from sysfs
-        let mut max_freq = 0u64;
-        let mut freqs = Vec::new();
-        let mut cpu_idx = 0;
-        loop {
-            let path = format!("/sys/devices/system/cpu/cpu{cpu_idx}/cpufreq/cpuinfo_max_freq");
-            match std::fs::read_to_string(path) {
-                Ok(content) => {
-                    if let Ok(freq) = content.trim().parse::<u64>() {
-                        max_freq = max_freq.max(freq);
-                        freqs.push(freq);
-                    }
-                    cpu_idx += 1;
-                }
-                Err(_) => break,
-            }
-        }
-
-        if !freqs.is_empty() {
-            // Check if there is frequency disparity indicating asymmetric cores (hybrid architecture)
-            if let Some(&min_freq) = freqs.iter().min()
-                && min_freq < max_freq
-            {
-                // Count performance cores (within 5% of max frequency)
-                let threshold = max_freq.saturating_sub(max_freq / 20);
-                let p_threads = freqs.iter().filter(|&&f| f >= threshold).count();
-                if p_threads > 0 && p_threads < freqs.len() {
-                    return Some(p_threads);
-                }
-            }
-        }
-
-        physical_cores()
-    })
+    *CACHED.get_or_init(|| performance_cores_in(std::path::Path::new("/sys/devices")))
 }
 
 #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
@@ -944,6 +997,76 @@ mod tests {
         // Never fewer than one worker.
         assert_eq!(workers_for(1, || None), 1);
         assert_eq!(workers_for(2, || Some(1)), 1);
+    }
+
+    #[test]
+    fn sysfs_performance_and_physical_cores_handle_hybrid_offline_and_x3d() {
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "horizon_threads_sysfs_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let _guard = TempDir(root.clone());
+
+        let write_cpu = |idx: usize, core_list: &str, online: Option<&str>| {
+            let cpu = root.join(format!("system/cpu/cpu{idx}"));
+            std::fs::create_dir_all(cpu.join("topology")).unwrap();
+            std::fs::write(cpu.join("topology/core_cpus_list"), core_list).unwrap();
+            if let Some(val) = online {
+                std::fs::write(cpu.join("online"), val).unwrap();
+            }
+        };
+
+        // Non-contiguous CPUs (cpu1 missing, cpu3 offline) + homogeneous SMT (e.g. X3D / VM):
+        // cpu0, cpu2 share core 0-2? No, say cpu0+cpu4 share "0,4", cpu2 is "2", cpu3 is offline "3", cpu6 is "6".
+        write_cpu(0, "0,4\n", None);
+        write_cpu(4, "0,4\n", Some("1\n"));
+        write_cpu(2, "2\n", Some("1\n"));
+        write_cpu(3, "3\n", Some("0\n"));
+        write_cpu(6, "6\n", Some("1\n"));
+        // Non-CPU directories must be ignored.
+        std::fs::create_dir_all(root.join("system/cpu/cpufreq")).unwrap();
+        std::fs::create_dir_all(root.join("system/cpu/cpuidle")).unwrap();
+
+        assert_eq!(super::physical_cores_in(&root.join("system/cpu")), Some(3));
+        assert_eq!(super::performance_cores_in(&root), Some(3));
+
+        // Intel hybrid (e.g. i5-13600K): 6 P-cores with SMT (cpus 0-11) + 8 E-cores (cpus 12-19).
+        let hybrid = root.join("hybrid");
+        std::fs::create_dir_all(hybrid.join("cpu_core")).unwrap();
+        std::fs::write(hybrid.join("cpu_core/cpus"), "0-11\n").unwrap();
+        for p in 0..6 {
+            let list = format!("{}-{}\n", p * 2, p * 2 + 1);
+            for t in [p * 2, p * 2 + 1] {
+                let cpu = hybrid.join(format!("system/cpu/cpu{t}/topology"));
+                std::fs::create_dir_all(&cpu).unwrap();
+                std::fs::write(cpu.join("core_cpus_list"), &list).unwrap();
+            }
+        }
+        for e in 12..20 {
+            let cpu = hybrid.join(format!("system/cpu/cpu{e}/topology"));
+            std::fs::create_dir_all(&cpu).unwrap();
+            std::fs::write(cpu.join("core_cpus_list"), format!("{e}\n")).unwrap();
+        }
+        assert_eq!(
+            super::physical_cores_in(&hybrid.join("system/cpu")),
+            Some(14)
+        );
+        assert_eq!(super::performance_cores_in(&hybrid), Some(6));
+
+        // parse_cpu_list handles ranges and singletons.
+        let parsed = super::parse_cpu_list("0-3, 8, 10-11\n").unwrap();
+        assert_eq!(parsed.len(), 7);
+        assert!(parsed.contains(&0) && parsed.contains(&3) && parsed.contains(&8) && parsed.contains(&11));
+        assert!(!parsed.contains(&4));
     }
 
     /// Platforms without asymmetric core detection (Windows, etc.) are unchanged: the count is the one the pool always had.

@@ -1300,6 +1300,65 @@ const SECTION_COPY_LIMIT: u64 = 64 << 20;
 /// first is larger (`move_off_page`): a page empties over a few frames, with
 /// no hitch.
 const COMPACT_BUDGET: u64 = 2 << 20;
+const MAX_STATIC_ENTITY_POOL_COUNT: usize = 64;
+const MAX_STATIC_ENTITY_POOL_BYTES: u64 = 16 << 20;
+
+fn can_pool_static_entity_buffer(pool_len: usize, pooled_bytes: u64, buffer_bytes: u64) -> bool {
+    pool_len < MAX_STATIC_ENTITY_POOL_COUNT
+        && pooled_bytes.saturating_add(buffer_bytes) <= MAX_STATIC_ENTITY_POOL_BYTES
+}
+
+fn pick_static_entity_pool_index(
+    caps: impl IntoIterator<Item = u64>,
+    vertices: u64,
+    needed_cap: u64,
+) -> Option<usize> {
+    let max_reuse = needed_cap.saturating_mul(4);
+    let mut best: Option<(usize, u64)> = None;
+    let mut first = None;
+    for (i, cap) in caps.into_iter().enumerate() {
+        if first.is_none() {
+            first = Some(i);
+        }
+        if cap >= vertices && cap <= max_reuse && best.is_none_or(|(_, b)| cap < b) {
+            best = Some((i, cap));
+        }
+    }
+    best.map(|(i, _)| i).or(first)
+}
+
+fn compact_budget_for(has_host_page: bool, live_pages: usize, given_up: u32) -> u64 {
+    if has_host_page || given_up > 0 {
+        32 << 20
+    } else if live_pages >= 8 {
+        ((live_pages / 4) as u64).clamp(2, 16) * COMPACT_BUDGET
+    } else {
+        COMPACT_BUDGET
+    }
+}
+
+fn menu_blur_half_res(info: &wgpu::AdapterInfo) -> bool {
+    if is_software(info.device_type) {
+        return true;
+    }
+    if info.device_type != wgpu::DeviceType::IntegratedGpu {
+        return false;
+    }
+    // Apple Silicon and high-bandwidth APUs (e.g. Strix Halo) run full-res menu blur cleanly;
+    // keep half-res for Intel integrated GPUs (e.g. ICL GT2) and other constrained iGPUs.
+    if info.vendor == 0x106B || info.backend == wgpu::Backend::Metal {
+        return false;
+    }
+    if info.vendor == 0x1002
+        && ["8060S", "8050S", "8040S", "Strix Halo"]
+            .iter()
+            .any(|tag| info.name.contains(tag))
+    {
+        return false;
+    }
+    true
+}
+
 /// A large translucent page starts to shrink (`Renderer::shrink_translucent`)
 /// this long after terrain last arrived, and `SHRINK_RETRY` after a try found
 /// no room.
@@ -1318,8 +1377,8 @@ impl ShrinkGate {
     }
     /// Whether one may start now: the waits are over, and `compact_arena` copied
     /// nothing this frame (it `left` the whole budget).
-    fn may_start(&self, now: Instant, left: u64) -> bool {
-        left == COMPACT_BUDGET && self.0.is_none_or(|at| now >= at)
+    fn may_start(&self, now: Instant, left: u64, budget: u64) -> bool {
+        left == budget && self.0.is_none_or(|at| now >= at)
     }
 }
 pub struct Frame<'a> {
@@ -3813,10 +3872,19 @@ impl Renderer {
                 ..Default::default()
             });
         let sprite_views = sprite_views(&sprite_textures, &sprite_unused, None, bound_arrays);
+        let max_layers = device.limits().max_texture_array_layers.max(1);
         let (static_entity_texture, static_entity_view) = match prepared.static_entities {
             Some((mut mips, size, used, levels)) => {
-                let count = array_layers(used, gl);
-                mips.resize(mips.len() / used as usize * count as usize, 0);
+                let count = array_layers(used, gl).min(max_layers);
+                let layer_bytes = mips.len() / used as usize;
+                if used > max_layers {
+                    log::warn!(
+                        "Static block-entity sprites ({used} layers) exceed device max_texture_array_layers ({max_layers}); truncating"
+                    );
+                    mips.truncate(layer_bytes * count as usize);
+                } else {
+                    mips.resize(layer_bytes * count as usize, 0);
+                }
                 let tex = upload::create_texture_with_data(
                     &device,
                     &queue,
@@ -5863,6 +5931,7 @@ impl Renderer {
         self.lightmap_key = None;
         self.lightmap_from_cpu = false;
         self.static_entity_catalog_revision = 0;
+        self.static_entity_pool.clear();
         for section in self.static_entity_sections.values_mut() {
             section.revision = 0;
         }
@@ -6723,15 +6792,20 @@ impl Renderer {
     /// keeps the terrain in video memory. The section arena's: the large pages
     /// of the translucent arena and the sorted indices are `shrink_translucent`'s.
     /// Returns what is left of the frame's `COMPACT_BUDGET`.
-    fn compact_arena(&mut self) -> u64 {
-        let mut budget = COMPACT_BUDGET;
+    fn compact_arena(&mut self) -> (u64, u64) {
+        let frame_budget = compact_budget_for(
+            self.arena.has_host_page(),
+            self.arena.live_page_count(),
+            self.given_up,
+        );
+        let mut budget = frame_budget;
         if self.arena.closing().is_none()
             && let Some(page) = self.arena.sparsest()
         {
             self.arena.close(page);
         }
         let Some(page) = self.arena.closing() else {
-            return budget;
+            return (budget, frame_budget);
         };
         let encoder = self.section_copies.get_or_insert_with(|| {
             self.device
@@ -6768,7 +6842,7 @@ impl Renderer {
         }
         // With every mesh moved off, the page stays closed so this frame's
         // uploads can't refill it: `trim` returns it and clears `closing`.
-        budget
+        (budget, frame_budget)
     }
     /// Shrinks the large pages of the translucent arena and the sorted indices
     /// once terrain has settled (`set_terrain_loading`): one far larger than what
@@ -6777,7 +6851,7 @@ impl Renderer {
     /// (`left`), and `trim` returns it once empty. One page at a time, vertices
     /// first; only starts wait, a move under way finishes even if terrain comes
     /// again (stopped, the page would stay closed while the new one fills).
-    fn shrink_translucent(&mut self, left: u64) {
+    fn shrink_translucent(&mut self, left: u64, frame_budget: u64) {
         let Some(vertices) = self.translucent_arena.as_mut() else {
             return; // split off: nothing to shrink
         };
@@ -6787,7 +6861,7 @@ impl Renderer {
             (&mut self.sorted_indices, Part::Indices),
         ];
         if arenas.iter().all(|(arena, _)| arena.closing().is_none()) {
-            if !self.shrink_gate.may_start(now, left) {
+            if !self.shrink_gate.may_start(now, left, frame_budget) {
                 return;
             }
             // The next start in a second, or `SHRINK_RETRY` after a try found no room.
@@ -6823,8 +6897,8 @@ impl Renderer {
             .chain(self.lods.values_mut().flat_map(|tile| tile.meshes_mut()));
         // As many quads a frame either way: a quad's indices are a quarter of its bytes.
         let cap = match part {
-            Part::Indices => COMPACT_BUDGET / 4,
-            _ => COMPACT_BUDGET,
+            Part::Indices => frame_budget / 4,
+            _ => frame_budget,
         };
         let mut budget = left.min(cap);
         // Flat draws name translucent quads' blocks by their section's id; indices have none.
@@ -7008,6 +7082,9 @@ impl Renderer {
         self.block_entity_section_revisions.clear();
         self.block_entity_membership_revisions.clear();
         self.block_entity_marks.borrow_mut().sections.clear();
+        self.static_entity_sections.clear();
+        self.static_entity_pool.clear();
+        self.static_entity_catalog_revision = 0;
         self.section_uploaded.clear();
         self.newest_upload = None;
         self.newest_lod_fade = None;
@@ -8972,13 +9049,13 @@ impl Renderer {
         }
         let released = self.arena.trim();
         self.graveyard.add(released);
-        let left = self.compact_arena();
+        let (left, frame_budget) = self.compact_arena();
         if let Some(arena) = &mut self.translucent_arena {
             self.graveyard.add(arena.trim());
         }
         self.graveyard.add(self.sorted_indices.trim());
         arena::free_later(self.graveyard.advance());
-        self.shrink_translucent(left);
+        self.shrink_translucent(left, frame_budget);
         if let Some(flat) = &mut self.flat {
             let translucent = self.translucent_arena.as_ref();
             flat.trim(|key| match key.checked_sub(flat::TRANSLUCENT_KEYS) {
@@ -11043,7 +11120,17 @@ impl Renderer {
                     .binary_search_by_key(section, |snapshot| snapshot.section)
                     .is_err()
             }) {
-                if self.static_entity_pool.len() < 64 {
+                let vertex_bytes = std::mem::size_of::<Vertex>() as u64;
+                let pooled_bytes: u64 = self
+                    .static_entity_pool
+                    .iter()
+                    .map(|(_, _, cap)| *cap * vertex_bytes)
+                    .sum();
+                if can_pool_static_entity_buffer(
+                    self.static_entity_pool.len(),
+                    pooled_bytes,
+                    gpu.capacity * vertex_bytes,
+                ) {
                     self.static_entity_pool
                         .push((gpu.buffer, gpu.origin_buffer, gpu.capacity));
                 }
@@ -11077,14 +11164,15 @@ impl Renderer {
                 let vertices = snapshot.vertices.len() as u64;
                 if !self.static_entity_sections.contains_key(&snapshot.section) {
                     let needed_cap = vertices.next_power_of_two().max(4);
-                    let pooled = self
-                        .static_entity_pool
-                        .iter()
-                        .position(|(_, _, cap)| *cap >= vertices)
-                        .or_else(|| (!self.static_entity_pool.is_empty()).then_some(0))
-                        .map(|idx| self.static_entity_pool.swap_remove(idx));
+                    let max_reuse = needed_cap.saturating_mul(4);
+                    let pooled = pick_static_entity_pool_index(
+                        self.static_entity_pool.iter().map(|(_, _, cap)| *cap),
+                        vertices,
+                        needed_cap,
+                    )
+                    .map(|idx| self.static_entity_pool.swap_remove(idx));
                     let (buffer, origin_buffer, capacity) = match pooled {
-                        Some((buf, orig_buf, cap)) if cap >= vertices => {
+                        Some((buf, orig_buf, cap)) if cap >= vertices && cap <= max_reuse => {
                             self.queue
                                 .write_buffer(&orig_buf, 0, bytemuck::bytes_of(&snapshot.origin));
                             (buf, orig_buf, cap)
@@ -11154,7 +11242,9 @@ impl Renderer {
                 gpu.revision = snapshot.revision;
                 gpu.vertices = vertices as u32;
             }
-            if !missed {
+            if missed {
+                self.static_entity_pool.clear();
+            } else {
                 self.static_entity_catalog_revision = catalog_revision;
             }
         }
@@ -14489,8 +14579,7 @@ impl Renderer {
         if menu_blur.is_some() {
             let format = self.output.frame.overlay_format;
             let device = &self.device;
-            let half = is_software(self.info.device_type)
-                || self.info.device_type == wgpu::DeviceType::IntegratedGpu;
+            let half = menu_blur_half_res(&self.info);
             let size = [self.config.width, self.config.height];
             let blur = self
                 .menu_blur
@@ -14513,8 +14602,7 @@ impl Renderer {
         if let Some(radius) = menu_blur {
             let format = self.output.frame.overlay_format;
             let device = &self.device;
-            let half = is_software(self.info.device_type)
-                || self.info.device_type == wgpu::DeviceType::IntegratedGpu;
+            let half = menu_blur_half_res(&self.info);
             let blur = self
                 .menu_blur
                 .get_or_insert_with(|| crate::menu_blur::MenuBlur::new(device, format, half));
@@ -15281,15 +15369,70 @@ mod tests {
         use std::time::{Duration, Instant};
         let (now, ms) = (Instant::now(), Duration::from_millis(1));
         let mut gate = ShrinkGate::default();
-        assert!(gate.may_start(now, COMPACT_BUDGET));
-        assert!(!gate.may_start(now, COMPACT_BUDGET - 1));
+        assert!(gate.may_start(now, COMPACT_BUDGET, COMPACT_BUDGET));
+        assert!(!gate.may_start(now, COMPACT_BUDGET - 1, COMPACT_BUDGET));
         gate.wait(now, SHRINK_SETTLE);
-        assert!(!gate.may_start(now + SHRINK_SETTLE - ms, COMPACT_BUDGET));
-        assert!(gate.may_start(now + SHRINK_SETTLE, COMPACT_BUDGET));
+        assert!(!gate.may_start(now + SHRINK_SETTLE - ms, COMPACT_BUDGET, COMPACT_BUDGET));
+        assert!(gate.may_start(now + SHRINK_SETTLE, COMPACT_BUDGET, COMPACT_BUDGET));
         gate.wait(now, SHRINK_RETRY);
         gate.wait(now + ms, SHRINK_SETTLE);
-        assert!(!gate.may_start(now + SHRINK_RETRY - ms, COMPACT_BUDGET));
-        assert!(gate.may_start(now + SHRINK_RETRY, COMPACT_BUDGET));
+        assert!(!gate.may_start(now + SHRINK_RETRY - ms, COMPACT_BUDGET, COMPACT_BUDGET));
+        assert!(gate.may_start(now + SHRINK_RETRY, COMPACT_BUDGET, COMPACT_BUDGET));
+    }
+
+    #[test]
+    fn static_entity_pool_bounds_reuse_and_total_bytes() {
+        use super::{
+            MAX_STATIC_ENTITY_POOL_BYTES, can_pool_static_entity_buffer,
+            pick_static_entity_pool_index,
+        };
+        // A 2 MiB storage-room buffer (65536 verts) must not be reused for a 1-sign section (24 verts, needed_cap=32, max_reuse=128).
+        // Best-fit among valid candidates (64 < 128) is picked.
+        let caps = [65_536, 128, 64, 16];
+        assert_eq!(pick_static_entity_pool_index(caps, 24, 32), Some(2));
+        // If only the oversized 65536 buffer is present, index 0 is returned so its origin_buffer is reused,
+        // while the caller drops the oversized vertex buffer because 65536 > 32 * 4.
+        assert_eq!(pick_static_entity_pool_index([65_536], 24, 32), Some(0));
+        assert_eq!(pick_static_entity_pool_index([], 24, 32), None);
+
+        assert!(can_pool_static_entity_buffer(0, 0, MAX_STATIC_ENTITY_POOL_BYTES));
+        assert!(!can_pool_static_entity_buffer(
+            0,
+            MAX_STATIC_ENTITY_POOL_BYTES,
+            1
+        ));
+    }
+
+    #[test]
+    fn compact_budget_scales_under_memory_pressure() {
+        use super::{COMPACT_BUDGET, compact_budget_for};
+        assert_eq!(compact_budget_for(false, 2, 0), COMPACT_BUDGET);
+        assert!(compact_budget_for(false, 12, 0) > COMPACT_BUDGET);
+        assert_eq!(compact_budget_for(true, 2, 0), 32 << 20);
+        assert_eq!(compact_budget_for(false, 2, 1), 32 << 20);
+    }
+
+    #[test]
+    fn menu_blur_half_res_targets_constrained_igpus() {
+        use super::menu_blur_half_res;
+        let mut icl = adapter(wgpu::DeviceType::IntegratedGpu);
+        icl.vendor = 0x8086;
+        icl.name = "Intel(R) Iris(R) Plus Graphics (ICL GT2)".into();
+        assert!(menu_blur_half_res(&icl));
+
+        let mut apple = adapter(wgpu::DeviceType::IntegratedGpu);
+        apple.vendor = 0x106B;
+        apple.backend = wgpu::Backend::Metal;
+        apple.name = "Apple M3 Max".into();
+        assert!(!menu_blur_half_res(&apple));
+
+        let mut strix = adapter(wgpu::DeviceType::IntegratedGpu);
+        strix.vendor = 0x1002;
+        strix.name = "AMD Radeon 8060S Graphics".into();
+        assert!(!menu_blur_half_res(&strix));
+
+        assert!(!menu_blur_half_res(&adapter(wgpu::DeviceType::DiscreteGpu)));
+        assert!(menu_blur_half_res(&adapter(wgpu::DeviceType::Cpu)));
     }
 
     #[test]

@@ -1301,6 +1301,12 @@ impl Item {
             Item::Horizon(H::LeafCulling) if !s.horizon.vanilla_models(&s.resource_packs) => {
                 Some("Only with the default resource pack.")
             }
+            Item::Horizon(H::FastNearest) if s.file.int("textureFiltering") != 0 => {
+                Some("Only with Nearest texture filtering.")
+            }
+            Item::Horizon(H::GreedyMeshing) if s.smooth_lighting || s.biome_blend != 0 => {
+                Some("Only with Smooth Lighting off and Biome Blend 0.")
+            }
             _ => None,
         }
     }

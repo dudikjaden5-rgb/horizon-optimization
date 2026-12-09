@@ -1131,7 +1131,7 @@ impl Game<'_> {
             for (pos, v) in at.into_iter().zip(corners) {
                 let layer = if v.text == 0 {
                     0
-                } else if outline.is_some() && i * 6 >= front {
+                } else if outline.is_some() && i * 4 >= front {
                     horizon_client::gfx::WORLD_TEXT_POLYGON_OFFSET_OVERLAY
                 } else {
                     horizon_client::gfx::WORLD_TEXT_OVERLAY

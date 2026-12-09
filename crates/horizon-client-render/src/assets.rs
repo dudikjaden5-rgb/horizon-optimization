@@ -486,10 +486,16 @@ impl RenderAssets {
         }
         // `finish` grows the buffer by doubling: keep only the bytes in use.
         sprites.pixels.shrink_to_fit();
+        let remaining_budget =
+            crate::sprites::texture_budget().saturating_sub(sprites.pixels.len() as u64);
         let static_block_entities = if draws {
-            crate::block_entity_render::StaticBlockEntityBaker::load(root, registry)
-                .ok()
-                .map(Arc::new)
+            crate::block_entity_render::StaticBlockEntityBaker::load_with_budget(
+                root,
+                registry,
+                remaining_budget,
+            )
+            .ok()
+            .map(Arc::new)
         } else {
             None
         };

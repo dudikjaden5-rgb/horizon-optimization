@@ -133,8 +133,8 @@ fn live_tab_latency_hooks_keep_scores_and_replace_clipped_ping_icons() {
         );
         let rows = rows.lock().unwrap();
         assert_eq!(rows.len(), 2);
-        let stock_row = bounds(stock.vertices[6..12].iter().map(|v| v.pos));
-        let custom_row = bounds(custom.vertices[6..12].iter().map(|v| v.pos));
+        let stock_row = bounds(stock.vertices[4..8].iter().map(|v| v.pos));
+        let custom_row = bounds(custom.vertices[4..8].iter().map(|v| v.pos));
         assert_eq!(
             (custom_row[2] - custom_row[0]) - (stock_row[2] - stock_row[0]),
             (MAX_LATENCY_WIDTH - LATENCY_WIDTH) as f32,

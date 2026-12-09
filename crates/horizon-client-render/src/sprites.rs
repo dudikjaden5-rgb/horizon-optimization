@@ -317,6 +317,10 @@ pub fn set_texture_budget(mib: u32) {
     };
     TEXTURE_BUDGET.store(bytes, std::sync::atomic::Ordering::Relaxed);
 }
+/// The current block textures' budget in bytes (`set_texture_budget`).
+pub fn texture_budget() -> u64 {
+    TEXTURE_BUDGET.load(std::sync::atomic::Ordering::Relaxed)
+}
 /// Whether resource loads read the resource packs' LabPBR maps (`set_labpbr_maps`).
 static LABPBR_MAPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Whether resource loads from now on read the resource packs' LabPBR maps beside their block
@@ -630,20 +634,23 @@ impl Sprites {
     /// textures are scaled up by whole pixels, so UVs stay per layer.
     #[horizon_mod_api_macros::replaceable]
     pub fn finish(&mut self) {
-        self.lay_out(true);
+        self.lay_out(true, texture_budget());
+    }
+    /// [`Sprites::finish`] capped to an explicit byte budget.
+    pub fn finish_with_budget(&mut self, budget: u64) {
+        self.lay_out(true, budget);
     }
     /// [`Sprites::finish`] for a server, which draws nothing: the layers'
     /// size, but neither their pixels nor the animations' frames.
     pub fn finish_without_pixels(&mut self) {
-        self.lay_out(false);
+        self.lay_out(false, texture_budget());
     }
-    fn lay_out(&mut self, pixels: bool) {
+    fn lay_out(&mut self, pixels: bool, budget: u64) {
         // Prefetched textures nothing inserted.
         self.ready = Default::default();
         let layers = self.native.len().max(1) as u64;
         let largest = self.native.iter().map(|n| n.0).max().unwrap_or(SPRITE_SIZE);
         self.minimum_size = self.native.iter().map(|n| n.0).min().unwrap_or(SPRITE_SIZE);
-        let budget = TEXTURE_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
         let size = side_within(largest, layers, budget);
         if pixels {
             log::info!(
