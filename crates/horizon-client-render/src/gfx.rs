@@ -13204,6 +13204,34 @@ impl Renderer {
                 // LevelRenderer.executeOit in place of the classic blend; what
                 // follows draws over its composite in a pass of its own.
                 flat if let Some(oit) = oit => {
+                    let has_oit_features = oit::FeatureCounts {
+                        text_quads: if pack_polygon_text { 0 } else { text_quads },
+                        crumbling_quads: if hdr_gain {
+                            0
+                        } else {
+                            translucent_crumbling_quads
+                        },
+                        swirl_quads,
+                        shadow_quads,
+                        particle_quads: translucent_particle_quads,
+                        item_quads: translucent_item_quads,
+                        entity_quads: oit_entity_quads,
+                        additive_quads,
+                        weather_quads,
+                        lightning_bolts: !frame.lightning.bolts.is_empty(),
+                        world_border: frame
+                            .border
+                            .as_ref()
+                            .is_some_and(|b| !frame.title && !b.sides.is_empty()),
+                    }
+                    .any();
+                    let any_oit_terrain = translucent_draws > 0
+                        || flat.is_some_and(|f| !f.translucent_calls().is_empty());
+                    if any_oit_terrain
+                        || has_oit_features
+                        || cloud_quads > 0
+                        || water_mask_quads > 0
+                    {
                     drop(pass);
                     // LevelRenderer.executeOitWaterMask and CloudRenderer.renderOit.
                     let mask = |pass: &mut wgpu::RenderPass<'_>| {
@@ -13392,6 +13420,7 @@ impl Renderer {
                     );
                     pass.set_bind_group(0, &self.group, &[]);
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    }
                 }
                 Some(flat) => {
                     pass.split(self.own_timing.as_mut(), "translucent terrain");

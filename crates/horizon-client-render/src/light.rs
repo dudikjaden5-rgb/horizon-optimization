@@ -345,6 +345,7 @@ struct LightScratch {
     block: Vec<u8>,
     queue: Vec<u32>,
     sky_queue: Vec<u32>,
+    buckets: [Vec<u32>; 16],
     present: Vec<bool>,
     lowest: Vec<i32>,
     /// What `states_of` keeps between sections.
@@ -359,6 +360,7 @@ impl LightScratch {
             block: Vec::new(),
             queue: Vec::new(),
             sky_queue: Vec::new(),
+            buckets: std::array::from_fn(|_| Vec::new()),
             present: vec![false; W * W],
             lowest: vec![0; W * W],
             section: SectionScratch::new(),
@@ -375,6 +377,12 @@ impl LightScratch {
         self.sky_queue.clear();
         if self.sky_queue.capacity() > MAX_QUEUE_CAPACITY {
             self.sky_queue.shrink_to(MAX_QUEUE_CAPACITY);
+        }
+        for b in &mut self.buckets {
+            b.clear();
+            if b.capacity() > MAX_QUEUE_CAPACITY {
+                b.shrink_to(MAX_QUEUE_CAPACITY);
+            }
         }
     }
 }
@@ -761,72 +769,87 @@ fn light_chunk_with_scratch(
         *entry = pack_pos(x, y, z);
     }
 
+    let buckets = &mut scratch.buckets;
     let block_masks = &tables.block_masks;
     let types = tables.types;
 
-    let spread = |light: &mut [u8], queue: &mut Vec<u32>| {
-        let mut head = 0;
-        while head < queue.len() {
-            let entry = queue[head];
-            head += 1;
+    let spread = |light: &mut [u8], seeds: &[u32], buckets: &mut [Vec<u32>; 16]| {
+        for b in buckets.iter_mut() {
+            b.clear();
+        }
+        for &entry in seeds {
             let x = (entry & 63) as usize;
             let z = ((entry >> Z_SHIFT) & 63) as usize;
             let y = (entry >> Y_SHIFT) as usize;
-            let col = z * W + x;
-            let p = y * (W * W) + col;
-            let level = light[p];
-            if level <= 1 {
-                continue;
+            let lvl = light[y * (W * W) + z * W + x] as usize;
+            if lvl > 1 {
+                buckets[lvl.min(15)].push(entry);
             }
-            let min_threshold = level - 1;
-            let from = states[p];
-            let from_row = (from >> 4) as usize * types;
+        }
+        for lvl in (2..16).rev() {
+            let min_threshold = (lvl - 1) as u8;
+            let level = lvl as u8;
+            let mut head = 0;
+            while head < buckets[lvl].len() {
+                let entry = buckets[lvl][head];
+                head += 1;
+                let x = (entry & 63) as usize;
+                let z = ((entry >> Z_SHIFT) & 63) as usize;
+                let y = (entry >> Y_SHIFT) as usize;
+                let col = z * W + x;
+                let p = y * (W * W) + col;
+                if light[p] != level {
+                    continue;
+                }
+                let from = states[p];
+                let from_row = (from >> 4) as usize * types;
 
-            // Neighbours by linear offset; `present` only depends on the
-            // column, and the axis bounds rule out wrapping.
-            macro_rules! step_neighbour {
-                ($d:expr, $q:expr, $next_entry:expr) => {{
-                    let q = $q;
-                    let cur = light[q];
-                    if cur < min_threshold {
-                        let to = states[q];
-                        let damp = (to & 0xF).max(1) as u8;
-                        if level > cur + damp {
-                            let new_level = level - damp;
-                            if (from | to) < 16
-                                || block_masks[from_row + (to >> 4) as usize] & (1 << $d) == 0
-                            {
-                                light[q] = new_level;
-                                if new_level > 1 {
-                                    queue.push($next_entry);
+                // Neighbours by linear offset; `present` only depends on the
+                // column, and the axis bounds rule out wrapping.
+                macro_rules! step_neighbour {
+                    ($d:expr, $q:expr, $next_entry:expr) => {{
+                        let q = $q;
+                        let cur = light[q];
+                        if cur < min_threshold {
+                            let to = states[q];
+                            let damp = (to & 0xF).max(1) as u8;
+                            if level > cur + damp {
+                                let new_level = level - damp;
+                                if (from | to) < 16
+                                    || block_masks[from_row + (to >> 4) as usize] & (1 << $d) == 0
+                                {
+                                    light[q] = new_level;
+                                    if new_level > 1 {
+                                        buckets[new_level as usize].push($next_entry);
+                                    }
                                 }
                             }
                         }
-                    }
-                }};
-            }
-            if y > 0 {
-                step_neighbour!(0, p - W * W, entry - Y_STEP);
-            }
-            if y + 1 < h {
-                step_neighbour!(1, p + W * W, entry + Y_STEP);
-            }
-            if z > 0 && present[col - W] {
-                step_neighbour!(2, p - W, entry - Z_STEP);
-            }
-            if z + 1 < W && present[col + W] {
-                step_neighbour!(3, p + W, entry + Z_STEP);
-            }
-            if x > 0 && present[col - 1] {
-                step_neighbour!(4, p - 1, entry - X_STEP);
-            }
-            if x + 1 < W && present[col + 1] {
-                step_neighbour!(5, p + 1, entry + X_STEP);
+                    }};
+                }
+                if y > 0 {
+                    step_neighbour!(0, p - W * W, entry - Y_STEP);
+                }
+                if y + 1 < h {
+                    step_neighbour!(1, p + W * W, entry + Y_STEP);
+                }
+                if z > 0 && present[col - W] {
+                    step_neighbour!(2, p - W, entry - Z_STEP);
+                }
+                if z + 1 < W && present[col + W] {
+                    step_neighbour!(3, p + W, entry + Z_STEP);
+                }
+                if x > 0 && present[col - 1] {
+                    step_neighbour!(4, p - 1, entry - X_STEP);
+                }
+                if x + 1 < W && present[col + 1] {
+                    step_neighbour!(5, p + 1, entry + X_STEP);
+                }
             }
         }
     };
-    spread(sky, sky_queue);
-    spread(block, queue);
+    spread(sky, sky_queue, buckets);
+    spread(block, queue, buckets);
     let result = pack_lighting(sections, h, sky, block, sky_light);
     scratch.clear_queues();
     result

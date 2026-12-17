@@ -147,7 +147,10 @@ pub struct NoiseBasedAquifer<P, F, B> {
     locations: Vec<i64>,
     /// Each drawn location as `BlockPos.getX/Y/Z` read it back.
     points: Vec<[i32; 3]>,
-    surfaces: HashMap<i64, i32>,
+    surface_low: [i32; 2],
+    surface_size: [i32; 2],
+    surfaces: Vec<i32>,
+    surface_extra: HashMap<i64, i32>,
     /// The anchor `cells` holds, once all 12 of its cells are in the grid.
     anchor: Option<[i32; 3]>,
     /// The column `cells.horizontal` was computed for.
@@ -218,7 +221,10 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             statuses,
             locations,
             points,
-            surfaces: HashMap::new(),
+            surface_low: [0; 2],
+            surface_size: [0; 2],
+            surfaces: Vec::new(),
+            surface_extra: HashMap::new(),
             anchor: None,
             column: [0; 2],
             cells: Cells {
@@ -253,7 +259,23 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             .zip(self.statuses.iter().copied())
     }
     pub fn cached_surfaces(&self) -> impl Iterator<Item = (i64, i32)> + '_ {
-        self.surfaces.iter().map(|(key, value)| (*key, *value))
+        let sx = self.surface_size[0] as usize;
+        let low_x = self.surface_low[0];
+        let low_z = self.surface_low[1];
+        self.surfaces
+            .iter()
+            .enumerate()
+            .map(move |(idx, &value)| {
+                let x = (idx % sx) as i32;
+                let z = (idx / sx) as i32;
+                let key = ChunkPos::new(
+                    low_x.wrapping_add(x).wrapping_shl(2),
+                    low_z.wrapping_add(z).wrapping_shl(2),
+                )
+                .pack();
+                (key, value)
+            })
+            .chain(self.surface_extra.iter().map(|(&k, &v)| (k, v)))
     }
     pub fn should_schedule_fluid_update(&self) -> bool {
         self.schedule
@@ -291,16 +313,23 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
         x: i32,
         z: i32,
     ) -> Result<i32, AquiferError> {
-        let x = (x >> 2).wrapping_shl(2);
-        let z = (z >> 2).wrapping_shl(2);
-        let key = ChunkPos::new(x, z).pack();
-        if let Some(level) = self.surfaces.get(&key) {
+        let qx = x >> 2;
+        let qz = z >> 2;
+        let rx = qx.wrapping_sub(self.surface_low[0]);
+        let rz = qz.wrapping_sub(self.surface_low[1]);
+        if rx >= 0 && rx < self.surface_size[0] && rz >= 0 && rz < self.surface_size[1] {
+            return Ok(self.surfaces[(rz as usize) * (self.surface_size[0] as usize) + (rx as usize)]);
+        }
+        let sx = qx.wrapping_shl(2);
+        let sz = qz.wrapping_shl(2);
+        let key = ChunkPos::new(sx, sz).pack();
+        if let Some(level) = self.surface_extra.get(&key) {
             return Ok(*level);
         }
         let level = self
-            .sample(AquiferField::SurfaceLevel, context, [x, 0, z])?
+            .sample(AquiferField::SurfaceLevel, context, [sx, 0, sz])?
             .floor() as i32;
-        self.surfaces.insert(key, level);
+        self.surface_extra.insert(key, level);
         Ok(level)
     }
     fn max_surface_level(
@@ -328,25 +357,17 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
         self.samplers
             .get(AquiferField::SurfaceLevel)
             .sample_volume(context, &mut buffer, volume)?;
+        self.surfaces.clear();
         self.surfaces
-            .try_reserve(volume.size())
+            .try_reserve_exact(volume.size())
             .map_err(|_| AquiferError::Allocation)?;
+        self.surface_low = low;
+        self.surface_size = sizes;
         let mut maximum = i32::MIN;
-        let mut index = 0;
-        for z in 0..sizes[1] {
-            for x in 0..sizes[0] {
-                let value = (buffer[index] as f64).floor() as i32;
-                index += 1;
-                self.surfaces.insert(
-                    ChunkPos::new(
-                        low[0].wrapping_add(x).wrapping_shl(2),
-                        low[1].wrapping_add(z).wrapping_shl(2),
-                    )
-                    .pack(),
-                    value,
-                );
-                maximum = maximum.max(value);
-            }
+        for &raw in &buffer {
+            let value = (raw as f64).floor() as i32;
+            self.surfaces.push(value);
+            maximum = maximum.max(value);
         }
         Ok(maximum)
     }

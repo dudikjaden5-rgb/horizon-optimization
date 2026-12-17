@@ -134,6 +134,8 @@ pub struct ConnWriter {
     adapter: Option<Arc<crate::adapter::Session>>,
     /// Set on a server for a client of an older release: what is sent is renumbered.
     older_client: Option<Arc<crate::adapter::ClientSession>>,
+    contents_scratch: Vec<u8>,
+    framed_scratch: Vec<u8>,
 }
 /// `InetAddress.getByName` under Java's default `java.net.preferIPv6Addresses=false`: IPv4
 /// addresses first, whatever order the system resolver gives (macOS lists IPv6 first). Vanilla
@@ -302,6 +304,8 @@ impl Connection {
                 counters,
                 adapter: None,
                 older_client: None,
+                contents_scratch: Vec::new(),
+                framed_scratch: Vec::new(),
             },
         })
     }
@@ -371,11 +375,17 @@ impl Connection {
 
 /// The next frame in a reader's buffer.
 enum Next {
-    Packet((i32, Vec<u8>)),
+    Packet((i32, Vec<u8>, usize)),
     /// A frame with no packet in it.
     Empty,
     /// No whole frame yet: the bytes it needs, once its length is known (0 before).
     Partial(usize),
+}
+fn strip_prefix((id, mut body, at): (i32, Vec<u8>, usize)) -> (i32, Vec<u8>) {
+    if at != 0 {
+        body.drain(..at);
+    }
+    (id, body)
 }
 impl ConnReader {
     fn header(&self) -> Result<Option<(usize, usize)>> {
@@ -405,32 +415,39 @@ impl ConnReader {
 
     /// Block until a whole packet arrives: (id, payload).
     pub fn recv(&mut self) -> Result<(i32, Vec<u8>)> {
+        self.recv_sliced().map(strip_prefix)
+    }
+    /// Block until a whole packet arrives without memmoving inflated payloads:
+    /// returns `(id, buffer, payload_start)` where the payload is `&buffer[payload_start..]`.
+    pub fn recv_sliced(&mut self) -> Result<(i32, Vec<u8>, usize)> {
         if let Some(packet) = self.adapter.as_ref().and_then(|a| a.next_incoming()) {
-            return Ok(packet);
+            return Ok((packet.0, packet.1, 0));
         }
         if let Some(packet) = self
             .older_client
             .as_ref()
             .and_then(|c| c.next_serverbound())
         {
-            return Ok(packet);
+            return Ok((packet.0, packet.1, 0));
         }
         loop {
             match self.next()? {
-                Next::Packet((id, payload)) if self.older_client.is_some() => {
+                Next::Packet((id, payload, at)) if self.older_client.is_some() => {
+                    let (_, payload) = strip_prefix((id, payload, at));
                     let client = self.older_client.as_ref().expect("checked");
                     if let Some(packet) = client.serverbound(id, payload)? {
-                        return Ok(packet);
+                        return Ok((packet.0, packet.1, 0));
                     }
                 }
                 Next::Packet(packet) => match &self.adapter {
                     None => return Ok(packet),
                     Some(a) => {
-                        if let Some(packet) = a.clientbound(packet.0, packet.1)? {
-                            return Ok(packet);
+                        let (id, payload) = strip_prefix(packet);
+                        if let Some(packet) = a.clientbound(id, payload)? {
+                            return Ok((packet.0, packet.1, 0));
                         }
                         if let Some(packet) = a.next_incoming() {
-                            return Ok(packet);
+                            return Ok((packet.0, packet.1, 0));
                         }
                     }
                 },
@@ -443,19 +460,25 @@ impl ConnReader {
     /// more: for a detached reader, after [`Self::read_from`]. Only an older
     /// client's renumbering applies (a server's connection has no other).
     pub fn buffered(&mut self) -> Result<Option<(i32, Vec<u8>)>> {
+        Ok(self.buffered_sliced()?.map(strip_prefix))
+    }
+    /// Like [`Self::buffered`], but returns `(id, buffer, payload_start)` without
+    /// draining the VarInt packet ID from inflated buffers.
+    pub fn buffered_sliced(&mut self) -> Result<Option<(i32, Vec<u8>, usize)>> {
         if let Some(packet) = self
             .older_client
             .as_ref()
             .and_then(|c| c.next_serverbound())
         {
-            return Ok(Some(packet));
+            return Ok(Some((packet.0, packet.1, 0)));
         }
         loop {
             match self.next()? {
-                Next::Packet((id, payload)) if self.older_client.is_some() => {
+                Next::Packet((id, payload, at)) if self.older_client.is_some() => {
+                    let (_, payload) = strip_prefix((id, payload, at));
                     let client = self.older_client.as_ref().expect("checked");
                     if let Some(packet) = client.serverbound(id, payload)? {
-                        return Ok(Some(packet));
+                        return Ok(Some((packet.0, packet.1, 0)));
                     }
                 }
                 Next::Packet(packet) => return Ok(Some(packet)),
@@ -502,7 +525,7 @@ impl ConnReader {
     /// The packet in `buffer[frame]`, or `None` for a frame with no packet in it:
     /// vanilla's PacketDecoder only decodes a packet from a readable buffer, so an
     /// empty compressed frame is skipped and the connection stays up.
-    fn packet(&mut self, frame: std::ops::Range<usize>) -> Result<Option<(i32, Vec<u8>)>> {
+    fn packet(&mut self, frame: std::ops::Range<usize>) -> Result<Option<(i32, Vec<u8>, usize)>> {
         let frame = &self.buffer[frame];
         match if self.memory {
             frame::Body::Plain(0)
@@ -516,14 +539,13 @@ impl ConnReader {
                 }
                 let mut r = Reader::new(body);
                 let id = r.varint()?;
-                Ok(Some((id, body[r.position()..].to_vec())))
+                Ok(Some((id, body[r.position()..].to_vec(), 0)))
             }
-            frame::Body::Inflated(mut body) => {
+            frame::Body::Inflated(body) => {
                 let mut r = Reader::new(&body);
                 let id = r.varint()?;
                 let at = r.position();
-                body.drain(..at);
-                Ok(Some((id, body)))
+                Ok(Some((id, body, at)))
             }
         }
     }
@@ -622,6 +644,8 @@ impl ConnWriter {
             counters: self.counters.clone(),
             adapter: None,
             older_client: None,
+            contents_scratch: Vec::new(),
+            framed_scratch: Vec::new(),
         };
         std::mem::replace(self, placeholder)
     }
@@ -699,28 +723,72 @@ impl ConnWriter {
     }
     /// Send one packet body (VarInt id + payload).
     pub fn send(&mut self, body: &[u8]) -> Result<()> {
+        let mut framed = std::mem::take(&mut self.framed_scratch);
+        framed.clear();
+        let res = self.frame_body_into(body, &mut framed);
+        if res.is_ok() {
+            let write_res = self.stream.write_all(&framed);
+            if framed.capacity() > 256 * 1024 {
+                framed.shrink_to(64 * 1024);
+            }
+            self.framed_scratch = framed;
+            write_res?;
+            return Ok(());
+        }
+        self.framed_scratch = framed;
+        res
+    }
+    /// Frame one packet body (VarInt id + payload) into `out`, reusing `contents_scratch`.
+    pub fn frame_body_into(&mut self, body: &[u8], out: &mut Vec<u8>) -> Result<()> {
         if self.older_client.is_some() {
             for body in self.for_client(body)? {
-                self.send_contents(&self.contents(&body)?)?;
+                self.frame_plain_body_into(&body, out)?;
             }
             return Ok(());
         }
         if let Some(a) = self.adapter.clone() {
             if let Some(body) = a.serverbound(body)? {
-                self.send_contents(&self.contents(&body)?)?;
+                self.frame_plain_body_into(&body, out)?;
             }
             for body in a.take_outgoing() {
-                self.send_contents(&self.contents(&body)?)?;
+                self.frame_plain_body_into(&body, out)?;
             }
             return Ok(());
         }
-        self.send_contents(&self.contents(body)?)
+        self.frame_plain_body_into(body, out)
+    }
+    fn frame_plain_body_into(&mut self, body: &[u8], out: &mut Vec<u8>) -> Result<()> {
+        if self.memory {
+            self.frame_into(body, out);
+            return Ok(());
+        }
+        let mut contents = std::mem::take(&mut self.contents_scratch);
+        let res = frame::contents_into(body, self.threshold, &mut contents);
+        if res.is_ok() {
+            self.frame_into(&contents, out);
+        }
+        if contents.capacity() > 256 * 1024 {
+            contents.shrink_to(64 * 1024);
+        }
+        self.contents_scratch = contents;
+        res
+    }
+    /// Write already-framed bytes to the underlying stream.
+    pub fn write_framed(&mut self, framed: &[u8]) -> Result<()> {
+        self.stream.write_all(framed)?;
+        Ok(())
     }
     /// Send a frame whose contents [`Self::contents`] made for this transport.
     pub fn send_contents(&mut self, contents: &[u8]) -> Result<()> {
-        let mut framed = Vec::with_capacity(contents.len() + 3);
+        let mut framed = std::mem::take(&mut self.framed_scratch);
+        framed.clear();
         self.frame_into(contents, &mut framed);
-        self.stream.write_all(&framed)?;
+        let write_res = self.stream.write_all(&framed);
+        if framed.capacity() > 256 * 1024 {
+            framed.shrink_to(64 * 1024);
+        }
+        self.framed_scratch = framed;
+        write_res?;
         Ok(())
     }
     /// [`Self::frame_into`] of what `frame::contents` makes of a body shorter than the
@@ -825,6 +893,8 @@ mod tests {
             counters: Arc::default(),
             adapter: None,
             older_client: None,
+            contents_scratch: Vec::new(),
+            framed_scratch: Vec::new(),
         }
     }
 
@@ -1302,6 +1372,39 @@ mod tests {
         c.set_compression(64);
         let (id, payload) = c.recv().unwrap();
         assert_eq!((id, payload.as_slice()), (3, &b"after"[..]));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn recv_sliced_and_frame_body_into_round_trip() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let large_payload: Vec<u8> = (0..1024).map(|i| (i * 13) as u8).collect();
+        let expected_large = large_payload.clone();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut c = Connection::from_stream(stream).unwrap();
+            c.set_compression(64);
+            c.enable_encryption(&[0x42; 16]);
+            let mut batch = Vec::new();
+            let mut body1 = vec![0x05];
+            body1.extend_from_slice(b"small");
+            c.writer.frame_body_into(&body1, &mut batch).unwrap();
+            let mut body2 = vec![0x81, 0x02]; // 2-byte VarInt packet ID (257)
+            body2.extend_from_slice(&large_payload);
+            c.writer.frame_body_into(&body2, &mut batch).unwrap();
+            c.writer.write_framed(&batch).unwrap();
+        });
+        let mut c = Connection::connect("127.0.0.1", port, Duration::from_secs(5)).unwrap();
+        c.set_compression(64);
+        c.enable_encryption(&[0x42; 16]);
+        let (id1, buf1, start1) = c.reader.recv_sliced().unwrap();
+        assert_eq!(id1, 0x05);
+        assert_eq!(&buf1[start1..], b"small");
+        let (id2, buf2, start2) = c.reader.recv_sliced().unwrap();
+        assert_eq!(id2, 257);
+        assert!(start2 >= 2);
+        assert_eq!(&buf2[start2..], expected_large.as_slice());
         server.join().unwrap();
     }
 

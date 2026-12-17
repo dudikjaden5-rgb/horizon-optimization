@@ -16,6 +16,7 @@ const BOUNDS_CLEAR: wgpu::Color = wgpu::Color {
     a: 0.0,
 };
 const BOUNDS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+const CULLED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 const COEFFICIENT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The shader's bind group: `terrain.wgsl` holds groups 0 and 1.
 const GROUP: u32 = 2;
@@ -119,8 +120,6 @@ fn projection_terms(projection: &Mat4) -> [f32; 2] {
 
 struct Targets {
     size: [u32; 2],
-    bounds: wgpu::Texture,
-    culled: wgpu::Texture,
     views: Views,
     /// The uniform alone, with the culled bounds, with those and the
     /// coefficients, for the cull with the unculled bounds, and the composite.
@@ -497,7 +496,7 @@ impl Oit {
             "OIT cull depth bounds",
             "fs_oit_cull",
             1,
-            &[replace(BOUNDS_FORMAT)],
+            &[replace(CULLED_FORMAT)],
             depth(true),
         );
         // `RenderPipelines.OIT_COMPOSITE`: premultiplied alpha over the world,
@@ -711,16 +710,8 @@ impl Oit {
         };
         let attachment =
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let bounds = make(
-            "OIT depth bounds",
-            BOUNDS_FORMAT,
-            attachment | wgpu::TextureUsages::COPY_SRC,
-        );
-        let culled = make(
-            "OIT culled depth bounds",
-            BOUNDS_FORMAT,
-            attachment | wgpu::TextureUsages::COPY_DST,
-        );
+        let bounds = make("OIT depth bounds", BOUNDS_FORMAT, attachment);
+        let culled = make("OIT culled depth bounds", CULLED_FORMAT, attachment);
         let coefficients =
             [0, 1].map(|_| make("OIT transmittance", COEFFICIENT_FORMAT, attachment));
         let accumulated = make("OIT accumulate", COEFFICIENT_FORMAT, attachment);
@@ -758,8 +749,6 @@ impl Oit {
             ),
             terrain_depth: None,
             cloud_depth: None,
-            bounds,
-            culled,
             views,
         }
     }
@@ -1025,15 +1014,6 @@ impl Oit {
         depth: &wgpu::TextureView,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) {
-        encoder.copy_texture_to_texture(
-            t.bounds.as_image_copy(),
-            t.culled.as_image_copy(),
-            wgpu::Extent3d {
-                width: t.size[0].max(1),
-                height: t.size[1].max(1),
-                depth_or_array_layers: 1,
-            },
-        );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("OIT cull depth bounds"),
             timestamp_writes: timing.and_then(|t| t.writes("OIT cull depth bounds")),
@@ -1042,7 +1022,7 @@ impl Oit {
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     store: wgpu::StoreOp::Store,
                 },
             })],

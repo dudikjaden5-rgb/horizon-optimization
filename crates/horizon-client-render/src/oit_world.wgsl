@@ -1,6 +1,25 @@
 // Improved transparency's terrain stages and its screen passes (oit.wgsl
 // has the shared maths), appended to terrain.wgsl after oit.wgsl.
 // The terrain's translucent layer, once per stage.
+fn oit_terrain_alpha(in: TerrainOut) -> f32 {
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let uv = tile_uv(in.uv);
+    let layer = in.layer & 0x7fffu;
+    let tiled_face = any(in.uv - uv >= vec2(0.5));
+    var tex_a: f32;
+    if tiled_face {
+        let max_grad_sq = max(dot(du, du), dot(dv, dv));
+        tex_a = sprite_level(uv, layer,
+            max(0.0, 0.5 * log2(max(max_grad_sq, 1e-36)) + sprite_log_size(layer))).a;
+    } else {
+        tex_a = sprite_grad(uv, layer, du, dv).a;
+    }
+    var a = tex_a * in.color.a;
+    a = mix(globals.fog_color.a * a, a, in.visibility);
+    if a < OIT_ALPHA_CUTOUT { discard; }
+    return a;
+}
 fn oit_terrain_color(in: TerrainOut) -> vec4<f32> {
     var color = sprite(in.uv, in.layer & 0x7fffu) * in.color;
     color = mix(globals.fog_color * vec4(1.0, 1.0, 1.0, color.a), color, in.visibility);
@@ -11,16 +30,16 @@ fn oit_terrain_color(in: TerrainOut) -> vec4<f32> {
 // depth), combined by max blending.
 @fragment fn fs_oit_bounds(wire: TerrainWire) -> @location(0) vec4<f32> {
     let in = from_wire(wire);
-    let color = oit_terrain_color(in);
+    let a = oit_terrain_alpha(in);
     let linear = oit_linear_depth(in.clip.z);
-    let opaque = select(0.0, in.clip.z, color.a > OIT_FULLY_OPAQUE_ALPHA);
+    let opaque = select(0.0, in.clip.z, a > OIT_FULLY_OPAQUE_ALPHA);
     return vec4(-linear, linear, in.clip.z, opaque);
 }
 // Stage 2.
 @fragment fn fs_oit_transmittance(wire: TerrainWire) -> OitCoefficients {
     let in = from_wire(wire);
-    let color = oit_terrain_color(in);
-    return oit_add_transmittance(1.0 - color.a, in.clip.z, in.clip.xy);
+    let a = oit_terrain_alpha(in);
+    return oit_add_transmittance(1.0 - a, in.clip.z, in.clip.xy);
 }
 // Stage 3: premultiplied colour, weighted by the transmittance in front.
 @fragment fn fs_oit_accumulate(wire: TerrainWire) -> @location(0) vec4<f32> {
@@ -41,13 +60,17 @@ fn oit_terrain_color(in: TerrainOut) -> vec4<f32> {
     return vec4(rgb, weighted.a);
 }
 
+struct OitCullFragment {
+    @location(0) color: vec2<f32>,
+    @builtin(frag_depth) depth: f32,
+}
 struct OitFragment {
     @location(0) color: vec4<f32>,
     @builtin(frag_depth) depth: f32,
 }
 // After the bounds stage: a fully opaque fragment hides what is behind it, so
 // the far bound stops there and its depth goes into the depth buffer.
-@fragment fn fs_oit_cull(@builtin(position) pos: vec4<f32>) -> OitFragment {
+@fragment fn fs_oit_cull(@builtin(position) pos: vec4<f32>) -> OitCullFragment {
     let b = textureLoad(oit_bounds, vec2<i32>(pos.xy), 0);
     let opaque = oit_linear_depth(b.a);
     // The later stages test GreaterEqual against this depth, so the opaque fragment itself must still
@@ -55,7 +78,7 @@ struct OitFragment {
     // random pixels of an opaque body. A few ulps farther (a positive float's bits minus one is
     // the next smaller value) keeps it, and culls anything behind it by a visible distance.
     let culled_depth = select(0.0, bitcast<f32>(bitcast<u32>(b.a) - 4u), b.a > 0.0);
-    return OitFragment(vec4(b.r, min(b.g, opaque), b.b, b.a), culled_depth);
+    return OitCullFragment(vec2(b.r, min(b.g, opaque)), culled_depth);
 }
 // The sum over the world, renormalized to the coverage the transform gives.
 @fragment fn fs_oit_composite(@builtin(position) pos: vec4<f32>) -> OitFragment {

@@ -70,6 +70,60 @@ pub(super) fn touching_orbs(
     touching
 }
 
+#[derive(Default)]
+pub(in crate::game) struct OrbGrid {
+    tick: u64,
+    valid: bool,
+    cells: FxHashMap<(i32, i32), Vec<crate::join_seq::JoinSeq>>,
+}
+
+impl OrbGrid {
+    #[inline]
+    pub(in crate::game) fn invalidate(&mut self) {
+        self.valid = false;
+    }
+
+    #[inline]
+    fn cell_key(x: f64, z: f64) -> (i32, i32) {
+        ((x.floor() as i32) >> 2, (z.floor() as i32) >> 2)
+    }
+
+    fn ensure(&mut self, tick: u64, orbs: &horizon_client::join_seq::JoinList<ExperienceOrb>) {
+        if self.valid && self.tick == tick {
+            return;
+        }
+        self.tick = tick;
+        self.valid = true;
+        for bucket in self.cells.values_mut() {
+            bucket.clear();
+        }
+        for orb in orbs.iter() {
+            let key = Self::cell_key(orb.position.x, orb.position.z);
+            self.cells.entry(key).or_default().push(orb.join);
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, x: f64, z: f64, join: crate::join_seq::JoinSeq) {
+        self.cells
+            .entry(Self::cell_key(x, z))
+            .or_default()
+            .push(join);
+    }
+
+    fn collect_near(&self, x: f64, z: f64, out: &mut Vec<crate::join_seq::JoinSeq>) {
+        out.clear();
+        let (cx, cz) = Self::cell_key(x, z);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                if let Some(bucket) = self.cells.get(&(cx + dx, cz + dz)) {
+                    out.extend_from_slice(bucket);
+                }
+            }
+        }
+    }
+}
+
 impl Game<'_> {
     /// `Player.aiStep`'s `pickupArea`, shared by item and orb pickup:
     /// standing, the player's box inflated by (1, 0.5, 1); riding, the union
@@ -484,6 +538,42 @@ impl Game<'_> {
         let area = Aabb::new(centre.subtract(half), centre.add_vector(half));
         // A server's orbs are its own; a LAN or server guest only shows them.
         if self.remote.is_none() {
+            if self.orbs.len() >= 16 {
+                let tick = self.ticks;
+                let orbs = &self.orbs;
+                self.orb_grid.ensure(tick, orbs);
+                let mut near = Vec::new();
+                self.orb_grid.collect_near(at[0], at[2], &mut near);
+                for join in near {
+                    let Some(i) = self.orbs.locate(join) else {
+                        continue;
+                    };
+                    let o = &self.orbs[i];
+                    if !o.bounds().intersects(area) {
+                        continue;
+                    }
+                    let vanilla = o.can_merge(merge_id as u32, value as i32);
+                    let (id, count, age) = (o.id, o.count, o.age);
+                    let orb_value = o.value;
+                    if !self.orb_merges(id, orb_value, count, 0, value as i32, 1, vanilla) {
+                        self.restore_orb(join, orb_value, count, age);
+                        continue;
+                    }
+                    let Some(i) = self.orbs.locate(join) else {
+                        continue;
+                    };
+                    let o = &mut self.orbs[i];
+                    if (o.value, o.count) == (orb_value, count) {
+                        if count >= crate::orb_limits::MAX_COUNT {
+                            continue;
+                        }
+                        o.count += 1;
+                    }
+                    o.age = 0;
+                    return true;
+                }
+                return false;
+            }
             for i in 0..self.orbs.len() {
                 let o = &self.orbs[i];
                 if !o.bounds().intersects(area) {
@@ -568,12 +658,29 @@ impl Game<'_> {
         }
         let into_join = self.orbs[i].join;
         let area = self.orbs[i].bounds().inflate(Vec3::new(0.5, 0.5, 0.5));
-        let candidates: Vec<_> = self
-            .orbs
-            .iter()
-            .filter(|o| o.join != into_join && o.bounds().intersects(area))
-            .map(|o| o.join)
-            .collect();
+        let candidates: Vec<_> = if self.orbs.len() >= 16 {
+            let pos = self.orbs[i].position;
+            let tick = self.ticks;
+            let orbs = &self.orbs;
+            self.orb_grid.ensure(tick, orbs);
+            let mut near = Vec::new();
+            self.orb_grid.collect_near(pos.x, pos.z, &mut near);
+            near.into_iter()
+                .filter(|&join| {
+                    join != into_join
+                        && self
+                            .orbs
+                            .locate(join)
+                            .is_some_and(|j| self.orbs[j].bounds().intersects(area))
+                })
+                .collect()
+        } else {
+            self.orbs
+                .iter()
+                .filter(|o| o.join != into_join && o.bounds().intersects(area))
+                .map(|o| o.join)
+                .collect()
+        };
         for from_join in candidates {
             let Some(i) = self.orbs.locate(into_join) else {
                 return;
@@ -686,6 +793,13 @@ impl Game<'_> {
             following: None,
             fire_ticks: 0,
         });
+        if self.orb_grid.valid
+            && self.orb_grid.tick == self.ticks
+            && let Some(orb) = self.orbs.last()
+        {
+            let join = orb.join;
+            self.orb_grid.insert(p.x, p.z, join);
+        }
         // ServerLevel.addFreshEntity.
         self.native_joins_flush(false, 0);
     }

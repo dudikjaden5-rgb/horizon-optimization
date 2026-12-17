@@ -489,7 +489,7 @@ mod tests {
 
     fn view(kind: Kind, slots: usize) -> View {
         View {
-            parts: vec![((0, 0, 0), slots)],
+            parts: crate::game::machines::ViewParts::one(((0, 0, 0), slots)),
             kind,
             container: (kind == Kind::Mod).then(|| {
                 Arc::new(ModContainer {

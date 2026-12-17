@@ -10,17 +10,16 @@
 //! Reduced far detail's approximate samples are kept apart from full ones.
 use super::{Column, Span, Surface};
 use crate::{chunk::LevelShape, fast_hash::FxHashMap};
-use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use horizon_world::registry::BlockStateId;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
-const FORMAT: &str = "horizon-lod-bake 3";
+const FORMAT: &str = "horizon-lod-bake 4";
 const FOLDER: &str = "horizon_lod";
 const FINGERPRINT: &str = "fingerprint.txt";
 /// Tiles per bucket file side.
@@ -166,7 +165,7 @@ impl Bucket {
 pub struct LodBake {
     dir: PathBuf,
     /// Open buckets by file name; `None` for one that failed to open.
-    buckets: Mutex<FxHashMap<String, Option<Bucket>>>,
+    buckets: Mutex<FxHashMap<String, Arc<Mutex<Option<Option<Bucket>>>>>>,
 }
 impl LodBake {
     /// Opens `dimension/horizon_lod`, emptying it when its fingerprint is not
@@ -207,32 +206,34 @@ impl LodBake {
     }
     fn with_bucket<T>(&self, key: Key, f: impl FnOnce(&mut Bucket) -> Option<T>) -> Option<T> {
         let name = key.file();
-        let mut buckets = self.buckets.lock().unwrap();
-        let bucket = buckets
-            .entry(name)
-            .or_insert_with_key(|name| match Bucket::open(&self.dir.join(name)) {
-                Ok(bucket) => Some(bucket),
-                Err(e) => {
-                    log::warn!("Horizon: baked far terrain {name}: {e}");
-                    None
-                }
-            })
-            .as_mut()?;
+        let lock = {
+            let mut buckets = self.buckets.lock().unwrap();
+            buckets
+                .entry(name.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(None)))
+                .clone()
+        };
+        let mut guard = lock.lock().unwrap();
+        let slot = guard.get_or_insert_with(|| match Bucket::open(&self.dir.join(&name)) {
+            Ok(bucket) => Some(bucket),
+            Err(e) => {
+                log::warn!("Horizon: baked far terrain {name}: {e}");
+                None
+            }
+        });
+        let bucket = slot.as_mut()?;
         f(bucket)
     }
     fn get(&self, key: Key, count: usize) -> Option<Vec<Column>> {
         let body = self.with_bucket(key, |bucket| bucket.read(key))?;
-        let mut raw = Vec::new();
-        ZlibDecoder::new(&body[..]).read_to_end(&mut raw).ok()?;
+        let raw = lz4_flex::decompress_size_prepended(&body).ok()?;
         decode(&raw, count)
     }
     fn put(&self, key: Key, columns: &[Column]) {
         if self.with_bucket(key, |bucket| Some(bucket.index.contains_key(&key))) != Some(false) {
             return;
         }
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-        let _ = encoder.write_all(&encode(columns));
-        let Ok(body) = encoder.finish() else { return };
+        let body = lz4_flex::compress_prepend_size(&encode(columns));
         self.with_bucket(key, |bucket| {
             if !bucket.index.contains_key(&key)
                 && let Err(e) = bucket.append(key, &body)

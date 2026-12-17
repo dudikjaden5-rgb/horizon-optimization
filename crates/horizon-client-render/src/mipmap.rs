@@ -118,13 +118,26 @@ fn alpha_float(p: [u8; 4]) -> f32 {
 /// `MipmapGenerator.alphaTestCoverage`: the share of the image (bilinearly
 /// subsampled 4x4 per texel) whose scaled alpha passes `alpha_ref`.
 fn alpha_test_coverage(image: &Image, alpha_ref: f32, alpha_scale: f32) -> f32 {
-    let (width, height) = (image.width as i32, image.height as i32);
+    let (width, height) = (image.width as usize, image.height as usize);
+    if width <= 1 || height <= 1 {
+        return 0.0;
+    }
     let mut coverage = 0.0f32;
-    let a =
-        |x: i32, y: i32| (alpha_float(image.get(x as u32, y as u32)) * alpha_scale).clamp(0.0, 1.0);
+    let a = |p: [u8; 4]| (alpha_float(p) * alpha_scale).clamp(0.0, 1.0);
     for y in 0..height - 1 {
+        let row0 = &image.pixels[y * width..(y + 1) * width];
+        let row1 = &image.pixels[(y + 1) * width..(y + 2) * width];
         for x in 0..width - 1 {
-            let (a00, a10, a01, a11) = (a(x, y), a(x + 1, y), a(x, y + 1), a(x + 1, y + 1));
+            let (a00, a10, a01, a11) = (a(row0[x]), a(row0[x + 1]), a(row1[x]), a(row1[x + 1]));
+            let min_a = a00.min(a10).min(a01).min(a11);
+            if min_a > alpha_ref {
+                coverage += 1.0;
+                continue;
+            }
+            let max_a = a00.max(a10).max(a01).max(a11);
+            if max_a <= alpha_ref {
+                continue;
+            }
             let mut texel = 0.0f32;
             for sy in 0..4 {
                 let fy = (sy as f32 + 0.5) / 4.0;

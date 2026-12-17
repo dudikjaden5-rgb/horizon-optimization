@@ -135,10 +135,48 @@ enum Kind {
     Composter(i32),
 }
 
+/// A container's 1 or 2 parts (single block entity or double chest), inline without heap allocation.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ViewParts {
+    items: [(Pos, usize); 2],
+    len: u8,
+}
+impl ViewParts {
+    #[inline]
+    pub(super) fn one(part: (Pos, usize)) -> Self {
+        Self {
+            items: [part, ((0, 0, 0), 0)],
+            len: 1,
+        }
+    }
+    #[inline]
+    pub(super) fn two(a: (Pos, usize), b: (Pos, usize)) -> Self {
+        Self {
+            items: [a, b],
+            len: 2,
+        }
+    }
+}
+impl std::ops::Deref for ViewParts {
+    type Target = [(Pos, usize)];
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.items[..usize::from(self.len)]
+    }
+}
+impl<'a> IntoIterator for &'a ViewParts {
+    type Item = &'a (Pos, usize);
+    type IntoIter = std::slice::Iter<'a, (Pos, usize)>;
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.items[..usize::from(self.len)].iter()
+    }
+}
+
 /// A container: one block entity, or a double chest (`CompoundContainer`).
 #[derive(Clone, Debug)]
 struct View {
-    parts: Vec<(Pos, usize)>,
+    parts: ViewParts,
     kind: Kind,
     /// A mod block's container rules (`Kind::Mod`).
     container: Option<Arc<ModContainer>>,
@@ -307,7 +345,7 @@ impl Containers<'_> {
         if is_composter(name) {
             let level = self.prop(state, "level").and_then(|l| l.parse().ok())?;
             return Some(View {
-                parts: vec![(pos, usize::from(level != 7))],
+                parts: ViewParts::one((pos, usize::from(level != 7))),
                 kind: Kind::Composter(level),
                 container: None,
             });
@@ -322,7 +360,7 @@ impl Containers<'_> {
             }
             let container = Arc::clone(self.world.block_entities.mod_container(state.0)?);
             return Some(View {
-                parts: vec![(pos, container.slots)],
+                parts: ViewParts::one((pos, container.slots)),
                 kind: Kind::Mod,
                 container: Some(container),
             });
@@ -379,9 +417,9 @@ impl Containers<'_> {
                         return None;
                     }
                     let parts = if own.kind == "right" {
-                        vec![(pos, size), (other, 27)]
+                        ViewParts::two((pos, size), (other, 27))
                     } else {
-                        vec![(other, 27), (pos, size)]
+                        ViewParts::two((other, 27), (pos, size))
                     };
                     return Some(View {
                         parts,
@@ -392,7 +430,7 @@ impl Containers<'_> {
             }
         }
         Some(View {
-            parts: vec![(pos, size)],
+            parts: ViewParts::one((pos, size)),
             kind,
             container: None,
         })
@@ -409,7 +447,7 @@ impl Containers<'_> {
             return None;
         }
         Some(View {
-            parts: vec![(pos, 1)],
+            parts: ViewParts::one((pos, 1)),
             kind: Kind::Pot,
             container: None,
         })
@@ -1783,8 +1821,12 @@ impl Game<'_> {
     /// the entities whose mod provider answers it, picked at random as `getEntityContainer` picks, the one draw.
     /// Vanilla container entities always keep their direct path, even with a provider.
     fn automation_entity_at(&mut self, at: [f64; 3], side: Direction) -> Option<AutomationEntity> {
+        let has_providers = mod_api::has_entity_providers(&ENTITY_AUTOMATION);
+        if !has_providers && self.carts.is_empty() && self.boats.is_empty() {
+            return None;
+        }
         let vanilla = self.container_entities_at(at);
-        if !mod_api::has_entity_providers(&ENTITY_AUTOMATION) {
+        if !has_providers {
             let pick = self.pick_index(vanilla.len())?;
             return Some(AutomationEntity::Container(vanilla[pick]));
         }
@@ -1877,7 +1919,7 @@ impl Game<'_> {
             .get(&key)
             .map_or(0, |e| e.slots().len());
         let view = View {
-            parts: vec![(key, size)],
+            parts: ViewParts::one((key, size)),
             kind: Kind::Generic,
             container: None,
         };
@@ -1905,6 +1947,19 @@ impl Game<'_> {
         min: [f64; 3],
         max: [f64; 3],
     ) -> bool {
+        if self.dropped.is_empty()
+            || (hopper_pos.is_some()
+                && !self
+                    .pickup_columns
+                    .get_or_insert_with(Default::default)
+                    .may_reach_area(
+                        &self.dropped,
+                        (min[0].floor() as i32, max[0].floor() as i32),
+                        (min[2].floor() as i32, max[2].floor() as i32),
+                    ))
+        {
+            return false;
+        }
         let mut i = 0;
         while i < self.dropped.len() {
             let b = self.dropped[i].bounds();
@@ -2719,7 +2774,7 @@ mod mod_container_tests {
         faces[Direction::Down as usize] = vec![2];
         faces[Direction::North as usize] = vec![1];
         let view = View {
-            parts: vec![((0, 0, 0), 3)],
+            parts: crate::game::machines::ViewParts::one(((0, 0, 0), 3)),
             kind: Kind::Mod,
             container: Some(Arc::new(ModContainer {
                 slots: 3,
@@ -2767,7 +2822,7 @@ mod mod_container_tests {
         };
         let limit = |kind| {
             let view = View {
-                parts: vec![((0, 0, 0), 6)],
+                parts: crate::game::machines::ViewParts::one(((0, 0, 0), 6)),
                 kind,
                 container: None,
             };
@@ -2850,7 +2905,7 @@ mod capacity_tests {
         };
         for (x, &(block, kind, len, _, offered)) in (0..).zip(&cases) {
             let view = View {
-                parts: vec![((x, 64, 0), len)],
+                parts: crate::game::machines::ViewParts::one(((x, 64, 0), len)),
                 kind,
                 container: None,
             };
