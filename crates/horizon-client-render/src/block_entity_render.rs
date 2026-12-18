@@ -1731,6 +1731,32 @@ struct StaticBakePart {
     opaque: bool,
 }
 
+fn bake_static_diffuse(verts: &[Vertex], nether: bool) -> Vec<Vertex> {
+    let lights = diffuse_lights(nether);
+    verts
+        .iter()
+        .map(|v| {
+            let mut out = *v;
+            if out.normal[3] != 0 {
+                let normal = Vec3::new(
+                    f32::from(out.normal[0]) / 127.0,
+                    f32::from(out.normal[1]) / 127.0,
+                    f32::from(out.normal[2]) / 127.0,
+                );
+                let brightness = diffuse(normal, lights);
+                let c = |shift: u32| {
+                    ((((out.color >> shift) & 255) as f32) * brightness)
+                        .round()
+                        .min(255.0) as u32
+                };
+                out.color = (out.color & 0xFF00_0000) | c(0) | (c(8) << 8) | (c(16) << 16);
+                out.normal[3] = 0;
+            }
+            out
+        })
+        .collect()
+}
+
 struct StaticBakeEntry {
     parts: Vec<StaticBakePart>,
     other_offset: Option<[i32; 3]>,
@@ -1883,7 +1909,10 @@ impl StaticBlockEntityBaker {
                         let r = (y_rot as usize / 90) & 3;
                         Some(StaticBakeEntry {
                             parts: vec![StaticBakePart {
-                                vertices: [closed[0][r].clone(), closed[1][r].clone()],
+                                vertices: [
+                                    bake_static_diffuse(&closed[0][r], false),
+                                    bake_static_diffuse(&closed[1][r], true),
+                                ],
                                 layer,
                                 translucent,
                                 opaque,
@@ -1901,7 +1930,10 @@ impl StaticBlockEntityBaker {
                         let f = shulker_facing_index(facing);
                         Some(StaticBakeEntry {
                             parts: vec![StaticBakePart {
-                                vertices: [closed[0][f].clone(), closed[1][f].clone()],
+                                vertices: [
+                                    bake_static_diffuse(&closed[0][f], false),
+                                    bake_static_diffuse(&closed[1][f], true),
+                                ],
                                 layer,
                                 translucent,
                                 opaque,
@@ -1918,7 +1950,10 @@ impl StaticBlockEntityBaker {
                         let closed = shapes.closed_bell.as_ref()?;
                         Some(StaticBakeEntry {
                             parts: vec![StaticBakePart {
-                                vertices: [closed[0].clone(), closed[1].clone()],
+                                vertices: [
+                                    bake_static_diffuse(&closed[0], false),
+                                    bake_static_diffuse(&closed[1], true),
+                                ],
                                 layer,
                                 translucent,
                                 opaque,
@@ -1943,15 +1978,18 @@ impl StaticBlockEntityBaker {
                         Some(StaticBakeEntry {
                             parts: vec![
                                 StaticBakePart {
-                                    vertices: [closed_base[0][r].clone(), closed_base[1][r].clone()],
+                                    vertices: [
+                                        bake_static_diffuse(&closed_base[0][r], false),
+                                        bake_static_diffuse(&closed_base[1][r], true),
+                                    ],
                                     layer: l1,
                                     translucent: t1,
                                     opaque: o1,
                                 },
                                 StaticBakePart {
                                     vertices: [
-                                        closed_sides[0][r].clone(),
-                                        closed_sides[1][r].clone(),
+                                        bake_static_diffuse(&closed_sides[0][r], false),
+                                        bake_static_diffuse(&closed_sides[1][r], true),
                                     ],
                                     layer: l2,
                                     translucent: t2,
@@ -1977,7 +2015,10 @@ impl StaticBlockEntityBaker {
                         let r = (y_rot(opposite(facing)) as usize / 90) & 3;
                         Some(StaticBakeEntry {
                             parts: vec![StaticBakePart {
-                                vertices: [closed[0][r].clone(), closed[1][r].clone()],
+                                vertices: [
+                                    bake_static_diffuse(&closed[0][r], false),
+                                    bake_static_diffuse(&closed[1][r], true),
+                                ],
                                 layer,
                                 translucent,
                                 opaque,
@@ -2046,6 +2087,10 @@ impl StaticBlockEntityBaker {
                     ));
                 }
             } else {
+                let quad_start = solid.len() / 4;
+                if solid_tints.len() != quad_start {
+                    solid_tints.resize(quad_start, crate::mesher::packed::UNKNOWN_TINT);
+                }
                 solid.reserve(verts.len());
                 solid_tints.reserve(verts.len() / 4);
                 for v in verts {

@@ -94,8 +94,12 @@ impl OrbGrid {
         }
         self.tick = tick;
         self.valid = true;
-        for bucket in self.cells.values_mut() {
-            bucket.clear();
+        if self.cells.len() > orbs.len().saturating_mul(4).max(64) {
+            self.cells.clear();
+        } else {
+            for bucket in self.cells.values_mut() {
+                bucket.clear();
+            }
         }
         for orb in orbs.iter() {
             let key = Self::cell_key(orb.position.x, orb.position.z);

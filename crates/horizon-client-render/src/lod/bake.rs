@@ -225,8 +225,13 @@ impl LodBake {
         f(bucket)
     }
     fn get(&self, key: Key, count: usize) -> Option<Vec<Column>> {
+        const MAX_BAKE_RAW: usize = 64 << 20;
         let body = self.with_bucket(key, |bucket| bucket.read(key))?;
-        let raw = lz4_flex::decompress_size_prepended(&body).ok()?;
+        let (size, payload) = lz4_flex::block::uncompressed_size(&body).ok()?;
+        if size > MAX_BAKE_RAW {
+            return None;
+        }
+        let raw = lz4_flex::block::decompress(payload, size).ok()?;
         decode(&raw, count)
     }
     fn put(&self, key: Key, columns: &[Column]) {

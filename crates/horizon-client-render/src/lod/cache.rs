@@ -32,7 +32,7 @@ struct Region {
 pub struct DiskCache {
     dir: PathBuf,
     key: u64,
-    regions: Mutex<FxHashMap<(i32, i32), Arc<Mutex<Option<Region>>>>>,
+    regions: Mutex<FxHashMap<(i32, i32), Arc<Mutex<Option<Option<Region>>>>>>,
 }
 
 impl DiskCache {
@@ -46,7 +46,7 @@ impl DiskCache {
         }
     }
 
-    fn region_lock(&self, x: i32, z: i32) -> Option<Arc<Mutex<Option<Region>>>> {
+    fn region_lock(&self, x: i32, z: i32) -> Option<Arc<Mutex<Option<Option<Region>>>>> {
         let at = (x >> 5, z >> 5);
         let mut regions = self.regions.lock().ok()?;
         Some(
@@ -61,9 +61,9 @@ impl DiskCache {
         let lock = self.region_lock(x, z)?;
         let mut guard = lock.lock().ok()?;
         if guard.is_none() {
-            *guard = self.open((x >> 5, z >> 5), false);
+            *guard = Some(self.open((x >> 5, z >> 5), false));
         }
-        let region = guard.as_mut()?;
+        let region = guard.as_mut()?.as_mut()?;
         let &(offset, len) = region.index.get(&(x, z))?;
         let mut bytes = vec![0; len as usize];
         region.file.seek(SeekFrom::Start(offset)).ok()?;
@@ -80,10 +80,11 @@ impl DiskCache {
             return false;
         };
         if guard.is_none() {
-            *guard = self.open((x >> 5, z >> 5), false);
+            *guard = Some(self.open((x >> 5, z >> 5), false));
         }
         guard
             .as_ref()
+            .and_then(Option::as_ref)
             .is_some_and(|region| region.index.contains_key(&(x, z)))
     }
 
@@ -102,10 +103,10 @@ impl DiskCache {
         let Ok(mut guard) = lock.lock() else {
             return;
         };
-        if guard.is_none() {
-            *guard = self.open((x >> 5, z >> 5), true);
+        if matches!(*guard, None | Some(None)) {
+            *guard = Some(self.open((x >> 5, z >> 5), true));
         }
-        let Some(region) = guard.as_mut() else {
+        let Some(region) = guard.as_mut().and_then(Option::as_mut) else {
             return;
         };
         // Another sampler's thread may have written it while this one encoded.
